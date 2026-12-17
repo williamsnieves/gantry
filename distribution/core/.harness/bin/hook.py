@@ -14,8 +14,9 @@ Reads the hook event as JSON on stdin and denies four things:
 5. `git commit` and `git push` while the change adds a secret (see scan.py).
 6. `gh pr merge` while the release gate blocks (see release.py).
 
-It also turns `spec.py approve` into a question for the person: approving a
-design is their decision, so the agent's command waits for their confirmation.
+It also turns `spec.py approve` and `route.py accept` into a question for the
+person: approving a design and accepting a risk are their decisions, so the
+agent's command waits for their confirmation.
 And it launches each gate on the model the project's `.harness/models.yaml`
 gives its tier, by rewriting the launch when it names another one.
 
@@ -45,6 +46,7 @@ PR_MERGE = re.compile(r"(^|[\s;&|(])gh\s+pr\s+merge\b")
 NO_VERIFY = re.compile(r"(^|\s)--no-verify\b")
 COMMIT_OR_PUSH = re.compile(r"(^|[\s;&|(])git\s+(?:-\S+\s+\S+\s+)*(commit|push)\b")
 APPROVE = re.compile(r"\bspec\.py[\"']?\s+approve\b")
+ACCEPT = re.compile(r"\broute\.py[\"']?\s+accept\b")
 LEARN = re.compile(r"\blearn\.py[\"']?\s+(?:add|remove)\b")
 SUBAGENT_TOOLS = ("Agent", "Task")
 REPORT = re.compile(r"\.harness/runtime/([a-z]+)/artifacts/([a-z-]+)-report\.md")
@@ -85,6 +87,9 @@ def confirm(event: dict) -> str | None:
     if APPROVE.search(str((event.get("tool_input") or {}).get("command") or "")):
         return ("Gantry: this records that you approved the specification as it is written now. "
                 "Confirm only if you have read it and agree with its design.")
+    if ACCEPT.search(str((event.get("tool_input") or {}).get("command") or "")):
+        return ("Gantry: this records that you accept a risk a reviewer reported and the specification leaves out. "
+                "Confirm only if you have read that risk and want the change to go ahead with it.")
     if LEARN.search(str((event.get("tool_input") or {}).get("command") or "")):
         return ("Gantry: this changes the rules this project learned, which decide how later changes are routed. "
                 "Confirm only if the rule and the paths it applies to are what you want.")
@@ -145,6 +150,9 @@ def decide(event: dict, root: Path, runtime: str) -> str | None:
 
     if tool == "Bash" and event.get("agent_type") in route.AGENTS and APPROVE.search(str(tool_input.get("command") or "")):
         return f"Gantry: approving a specification is the user's decision, not a reviewer's. {ASK_USER}"
+
+    if tool == "Bash" and event.get("agent_type") in route.AGENTS and ACCEPT.search(str(tool_input.get("command") or "")):
+        return f"Gantry: accepting a risk is the user's decision, not a reviewer's. {ASK_USER}"
 
     if tool in SUBAGENT_TOOLS and enforcing:
         gate = tool_input.get("subagent_type")

@@ -23,10 +23,10 @@ python3 .harness/bin/route.py lane --work-mode <MODE> --trigger "<DIMENSION>=<wh
 
 Follow the lane it prints. Do not choose a lighter one because the change looks small.
 
-A risky change is taken to be hard to undo until you say otherwise. Read the `HARD TO UNDO` list the vocabulary prints. When none of it is true of this change, add `--undo "<how it is taken back once it is in use, and what happens to the data written meanwhile>"`, and tell the user that sentence. When one is true, or you are not sure, leave `--undo` out.
+A risky change is taken to be hard to undo until you say otherwise. Read the `HARD TO UNDO` list the vocabulary prints. What counts is what the change does, not that a person could keep a copy of what they were allowed to see. When none of it is true of this change, add `--undo "<how it is taken back once it is in use, and what happens to the data written meanwhile>"`, and tell the user that sentence. When one is true, or you are not sure, leave `--undo` out.
 
 - `DIRECT`: go to step 4.
-- `SPEC`: write the specification (step 3), show the user its acceptance criteria, and continue.
+- `SPEC`: write the specification (step 3), show the user its acceptance criteria and its accepted risks, and continue. If they accept the risks, run `python3 .harness/bin/spec.py approve docs/specs/<short-name>.md --lane SPEC`; until they do, the final gate carries a condition.
 - `DESIGN`: write the specification with its `## Design`, show it to the user and wait for their approval before any code. When they approve, run `python3 .harness/bin/spec.py approve docs/specs/<short-name>.md`; never run it on your own judgement, and run it again if the specification changes.
 - `NONE`: nothing is being built; answer or review instead.
 
@@ -46,6 +46,9 @@ Who needs what, and why now.
 
 ## Out of scope
 What a reader might expect and will not get.
+
+## Accepted risks
+(Only when leaving something out can hurt someone.) - <what is left out>: <what can happen, and when>
 
 ## Design
 (DESIGN lane only.) What was chosen, what was rejected and why, and how to undo it.

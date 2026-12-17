@@ -537,12 +537,13 @@ with tempfile.TemporaryDirectory() as tmp:
 # What separates SPEC from DESIGN is whether the change can be taken back, and a risky one cannot until someone says how.
 UNDO = "revert the commit; the new column stays and nothing reads it"
 undoable = lambda *extra: run("lane", "--work-mode", "IMPLEMENTATION", "--trigger", "SECURITY=x", "--trigger", "MIGRATION=x", *extra).stdout
-assert undoable().startswith("lane: DESIGN") and "undo: if none of these is true" in undoable() and route.HARD_TO_UNDO[0] in undoable()
+assert undoable().startswith("lane: DESIGN") and "undo: if none of these is true" in undoable() and route.HARD_TO_UNDO["ACCESS"] in undoable()
+assert "spec: write docs/specs/<short-name>.md" in undoable() and "--lane DESIGN" in undoable()
 assert undoable("--undo", UNDO).startswith("lane: SPEC\nwhy: trigger SECURITY, MIGRATION, and it can be undone: revert the commit")
 assert "--rollout" in undoable("--undo", UNDO)  # lighter before building, not at the release
 run("lane", "--work-mode", "IMPLEMENTATION", "--trigger", "SECURITY=x", "--undo", "revert it", expect=2)
 assert run("lane", "--work-mode", "MIGRATION", "--undo", UNDO).stdout.startswith("lane: DESIGN")
-assert all(text in run("vocabulary").stdout for text in route.HARD_TO_UNDO)
+assert all(f"{name}: {text}" in run("vocabulary").stdout for name, text in route.HARD_TO_UNDO.items())
 
 # The changed files are checked against that statement.
 with tempfile.TemporaryDirectory() as tmp:
@@ -619,6 +620,125 @@ with tempfile.TemporaryDirectory() as tmp:
         run("gate", "--runtime", "claude", "--agent", agent, "--decision", "PASS", "--report", str(report), cwd=project)
     out = run("ready", "--runtime", "claude", cwd=project).stdout
     assert out.startswith("PRE_PR_PASS\n") and f"note: reviewed as a change that can be undone: {UNDO}" in out, out
+
+# What a reviewer finds: an entry of the list raises the lane, an imprecise sentence does not, and a risk waits for a person.
+SPEC = """# Export
+
+## Problem
+Staff need the data.
+
+## Behavior
+- AC-1: a file is downloaded.
+
+## Out of scope
+- A limit on the range.
+
+## Slices
+1. The file (AC-1).
+
+## Open questions
+None.
+"""
+DESIGN = "## Design\n" + "One endpoint that reads and writes nothing; a queue was rejected because the file is small. " * 2 + "\n\n## Slices"
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    git(project, "init", "-q", "-b", "main")
+    (project / ".harness").mkdir()
+    (project / ".harness/.gitignore").write_text("runtime/\n")
+    (project / "docs").mkdir()
+    (project / "src").mkdir()
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "base")
+    git(project, "checkout", "-q", "-b", "feature")
+    written, code = project / "docs/spec.md", project / "src/export.py"
+    written.write_text(SPEC)
+    code.write_text("rows = 1\n")
+
+    def plan(*extra):
+        return run("plan", "--runtime", "claude", "--work-mode", "IMPLEMENTATION", "--scope", "BACKEND", "--trigger", "BEHAVIORAL=x",
+                   "--trigger", "SECURITY=x", "--behavior-source", "docs/spec.md", *extra, cwd=project).stdout
+
+    def gate(agent, decision="PASS", *extra, expect=0):
+        report = project / f".harness/runtime/claude/artifacts/{agent}-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("read\n")
+        return run("gate", "--runtime", "claude", "--agent", agent, "--decision", decision, "--report", str(report), *extra,
+                   cwd=project, expect=expect)
+
+    def ready(expect=0):
+        return run("ready", "--runtime", "claude", cwd=project, expect=expect).stdout
+
+    def approve(lane):
+        subprocess.run([sys.executable, str(ROUTE.parent / "spec.py"), "approve", "docs/spec.md", "--lane", lane],
+                       cwd=project, check=True, capture_output=True)
+
+    assert "Lane: SPEC" in plan("--undo", UNDO)
+    for agent in ("validator", "backend-code-review", "qa", "security"):
+        gate(agent)
+    # A corrected sentence keeps the lane and every result.
+    out = plan("--undo", "revert the commit; files already downloaded stay with the staff")
+    assert "Lane: SPEC" in out and "next: run reviewer" in out, out
+    gate("reviewer")
+    assert ready().startswith("PRE_PR_PASS\n")
+    # A risk the specification leaves out waits for a person, also when the gate passes.
+    gate("security", "PASS", "--risk", "no limit on the range: a ten-year export holds the whole file in memory")
+    out = ready()
+    assert out.startswith("PRE_PR_PASS_WITH_CONDITIONS\n") and "condition: security-1, a risk the specification leaves out: no limit" in out, out
+    run("accept", "--runtime", "claude", "--risk", "security-2", cwd=project, expect=2)
+    assert "accepted: no limit on the range" in run("accept", "--runtime", "claude", "--risk", "security-1", cwd=project).stdout
+    out = ready()
+    assert out.startswith("PRE_PR_PASS\n") and "note: risk accepted by a person: no limit on the range" in out, out
+    gate("security", "PASS", "--risk", "another risk")  # accepting one risk accepts no other
+    assert "condition: security-1, a risk the specification leaves out: another risk" in ready()
+    # An entry of the list has to be named; then no sentence outweighs it and the change cannot pass as SPEC.
+    assert "OUTSIDE: " in gate("security", "PASS", "--hard-to-undo", "it feels risky", expect=2).stderr
+    out = gate("security", "PASS", "--hard-to-undo", "OUTSIDE=it emails every customer").stdout
+    assert "next: reverting the commit does not undo this change: it emails every customer (security: OUTSIDE)" in out, out
+    assert "blocker: reverting the commit does not undo this change" in ready(expect=1)
+    out = plan("--undo", UNDO)
+    assert "Lane: DESIGN (reverting the commit does not undo it: it emails every customer (security: OUTSIDE))" in out, out
+    # The design is added and approved; the code is the same, so the gates that judge it are not run again.
+    written.write_text(SPEC.replace("## Slices", DESIGN))
+    approve("DESIGN")
+    out = plan("--undo", UNDO)
+    assert "Lane: DESIGN" in out and "Kept, the edit touched nothing they judge: backend-code-review, qa, security" in out, out
+    assert "next: run validator" in out and "run detail-analyst" in gate("validator").stdout
+    gate("detail-analyst")
+    gate("reviewer")
+    out = ready()
+    assert out.startswith("PRE_PR_PASS\n") and "note: qa judged an earlier version" in out, out
+    # A criterion, what is out of scope, or the code: any of them is judged again.
+    for edit in (lambda: written.write_text(written.read_text().replace("is downloaded", "is emailed")),
+                 lambda: written.write_text(written.read_text().replace("A limit on", "No limit on")),
+                 lambda: code.write_text("rows = 2\n")):
+        edit()
+        assert "Kept" not in plan("--undo", UNDO)
+        for agent in ("validator", "backend-code-review", "qa"):
+            gate(agent)
+        gate("security", "PASS", "--hard-to-undo", "OUTSIDE=it emails every customer")
+    # A gate the new lane puts on another model runs again.
+    (project / ".harness/models.yaml").write_text("claude:\n  standard: sonnet\n  deep: opus\n")
+    git(project, "add", "-A")
+    gate("security")  # it takes its finding back
+    assert "Lane: SPEC" in plan("--undo", UNDO)
+    for agent in ("validator", "backend-code-review", "qa"):
+        gate(agent)
+    gate("security", "PASS", "--hard-to-undo", "OUTSIDE=it emails every customer")
+    written.write_text(written.read_text() + "\n")
+    written.write_text(written.read_text().replace("1. The file", "1. The whole file"))
+    out = plan("--undo", UNDO)
+    assert "Kept, the edit touched nothing they judge: security\n" in out and "next: run validator" in out, out
+
+    # Risks the specification lists itself: in SPEC nobody had to approve it, so they wait for a person.
+    gate("security")
+    written.write_text(SPEC.replace("## Slices", "## Accepted risks\n- No limit on the range: a long export is slow.\n\n## Slices"))
+    plan("--undo", UNDO)
+    for agent in ("validator", "backend-code-review", "qa", "security", "reviewer"):
+        gate(agent)
+    out = ready()
+    assert "condition: docs/spec.md accepts 1 risk no person has approved: No limit on the range: a long export is slow." in out, out
+    approve("SPEC")
+    assert ready().startswith("PRE_PR_PASS\n")
 
 assert "spec.py check" in run("lane", "--work-mode", "IMPLEMENTATION", "--trigger", "BEHAVIORAL=x").stdout
 assert "spec.py" not in run("lane", "--work-mode", "IMPLEMENTATION").stdout

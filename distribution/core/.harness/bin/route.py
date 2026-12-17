@@ -49,6 +49,8 @@ AGENTS = (
     "reviewer",
 )
 SPECIALISTS = AGENTS[1:9]
+# Gates whose answer depends on the code and the accepted behavior, not on how the design is written down.
+JUDGE_CODE = ("backend-code-review", "frontend-code-review", "qa", "performance", "security")
 APPLICABILITY = ("REQUIRED", "CONDITIONAL", "NOT_APPLICABLE", "NOT_TRIGGERED", "ALREADY_SATISFIED", "BLOCKED")
 
 WORK_MODES = {
@@ -149,14 +151,15 @@ LANES = {
 }
 DESIGN_TRIGGERS = ("ARCHITECTURE", "SECURITY", "DATA_INTEGRITY", "MIGRATION", "COMPATIBILITY")
 # What reverting the commit does not undo. `--undo` is for a change where none of these is true.
-HARD_TO_UNDO = (
-    "it changes who may do what, how someone proves who they are, or a control that protects the system",
-    "it deletes, rewrites or converts data that already exists",
-    "once it is used, the previous version would misread or lose what the new one wrote",
-    "it removes or changes something that callers outside this repository already use; adding to it is not this",
-    "it does something outside the system that cannot be called back: moves money, sends messages, publishes data",
-    "it settles what later work is built on: the framework, the database, a service boundary, the way tenants are separated",
-)
+HARD_TO_UNDO = {
+    "ACCESS": "it changes who may do what, how someone proves who they are, or a control that protects the system",
+    "STORED_DATA": "it deletes, rewrites or converts data that already exists",
+    "NEW_DATA": "once it is used, the previous version would misread or lose what the new one wrote",
+    "CALLERS": "it removes or changes something that callers outside this repository already use; adding to it is not this",
+    "OUTSIDE": "it does something outside the system that cannot be called back: moves money, sends messages, shows data to someone "
+               "who could not see it before; a file or an answer given to someone who may already read that data is not this",
+    "FOUNDATION": "it settles what later work is built on: the framework, the database, a service boundary, the way tenants are separated",
+}
 MIN_UNDO_WORDS = 5
 # Statements in a migration that destroy or rewrite what is stored, in SQL and in the common migration libraries.
 DESTRUCTIVE = re.compile(
@@ -223,7 +226,8 @@ GUARDRAILS = (
      "`route.py lane`; `route.py plan` computes the lane again from the change itself", ""),
     ("specify", "a risky change is treated as hard to undo unless someone says in writing how it is undone",
      "`--undo` is recorded in the plan and printed by the final gate; it is not accepted when a migration in the change drops or "
-     "rewrites stored data, or a SECURITY change touches the code that decides who may do what", ""),
+     "rewrites stored data, a SECURITY change touches the code that decides who may do what, or a gate recorded with "
+     "`--hard-to-undo` which entry of the list is true of it", ""),
     ("specify", "a specification has its criteria, and each criterion is delivered by a slice",
      "`spec.py check`", ""),
     ("specify", "a design is approved by a person",
@@ -266,6 +270,10 @@ GUARDRAILS = (
     ("review", "a risk a gate sees outside its own scope is not lost under its pass",
      "`route.py gate --trigger` records it; the router asks for the plan to be rerun with it, "
      "and the final gate carries a condition while no routed gate has judged it", ""),
+    ("review", "a risk the specification leaves out is accepted by a person, not by the agent that wrote it",
+     "`route.py gate --risk` records what a gate saw, and a specification may list its own under `## Accepted risks`; the final gate "
+     "carries a condition for each until `route.py accept` or `spec.py approve` was run",
+     "both commands ask the person to confirm; a reviewing agent cannot run them"),
     ("review", "a result counts only for the version of the change it judged",
      "results are tied to a digest of the change; an edit makes them stale", ""),
     ("release", "a pull request is opened only after every required gate passed",
@@ -822,8 +830,8 @@ def cmd_lane(args: argparse.Namespace) -> int:
     print(f"next: {LANES[name]}")
     if name == "DESIGN" and not undo and work_mode not in ("MIGRATION", "ARCHITECTURE_ONLY"):
         print("undo: if none of these is true of the change, run this again with --undo \"<how it is taken back once it is in use>\":")
-        for text in HARD_TO_UNDO:
-            print(f"  - {text}")
+        for entry, text in HARD_TO_UNDO.items():
+            print(f"  {entry}: {text}")
     if undo and name == "SPEC":
         print("undo: pass the same --undo to `route.py plan`; the changed files are checked against it, and the reviewers judge it")
     if name in ("SPEC", "DESIGN"):
@@ -875,7 +883,7 @@ def build_plan(args: argparse.Namespace, root: Path) -> dict:
     if unused:
         raise RouteError(f"--dismiss given for {', '.join(unused)}, but nothing in the changed files signals it")
 
-    undo, hard = parse_undo(args.undo), irreversible(root, paths, triggers)
+    undo, hard = parse_undo(args.undo), irreversible(root, paths, triggers) + found_hard_to_undo(root, args.runtime)
     lane_name = lane(work_mode, triggers, undo, hard)[0]
     checks_passed = every_check_passes(root, identity)
     decisions = required_gates(work_mode, scopes, triggers, lane_name, checks_passed)
@@ -962,8 +970,8 @@ def cmd_vocabulary(_: argparse.Namespace) -> int:
     for name, (signals, activates) in TRIGGERS.items():
         print(f"  {name}: {signals}. Activates {activates}.")
     print("\nHARD TO UNDO (a risky change is, unless --undo says how it is taken back; do not use --undo when any of these is true)")
-    for text in HARD_TO_UNDO:
-        print(f"  - {text}")
+    for name, text in HARD_TO_UNDO.items():
+        print(f"  {name}: {text}")
     print("\nChange size is not a trigger. A one-line change to an authorization check is a SECURITY trigger.")
     print("Qualify ARCHITECTURE with a layer when only one is affected: --trigger \"ARCHITECTURE@backend=...\"")
     return 0
@@ -983,6 +991,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if not args.out:
         remember(root, args.runtime, {"event": "plan", "change_identity": plan["change_identity"]["value"], "lane": plan["lane"],
                                       "gates": [e["agent"] for e in plan["agents"] if e["applicability"] == "REQUIRED"]})
+        kept = keep_unaffected(root, args.runtime, plan)
+        if kept:
+            print(f"Kept, the edit touched nothing they judge: {', '.join(kept)}")
     if closed:
         print(f"New change: the results and reports of the previous one were moved to {closed}")
     print(f"Routing plan written to {shown}")
@@ -1031,6 +1042,20 @@ def missing_specification(plan: dict, root: Path) -> str | None:
     if plan["lane"] == "DESIGN" and not any(approved(root, source) for source in existing):
         return (f"lane DESIGN but no person approved {', '.join(existing)} as it is now; a person must read the design, "
                 f"then run `python3 .harness/bin/spec.py approve {existing[0]}`")
+    return None
+
+
+def unapproved_risks(plan: dict, root: Path) -> str | None:
+    """Risks the specification itself accepts, in a lane where nobody had to approve it. DESIGN already asks for that."""
+    import spec
+    if plan.get("lane") != "SPEC":
+        return None
+    for source in plan.get("accepted_behavior_sources") or []:
+        if (root / source).is_file() and not approved(root, source):
+            risks = spec.accepted_risks((root / source).read_text(encoding="utf-8", errors="replace"))
+            if risks:
+                return (f"{source} accepts {len(risks)} risk{'s' if len(risks) > 1 else ''} no person has approved: {'; '.join(risks)}. "
+                        f"A person reads them and runs `python3 .harness/bin/spec.py approve {source} --lane SPEC`")
     return None
 
 
@@ -1084,17 +1109,71 @@ def same_change(root: Path, before: dict, now: dict) -> bool:
     return before.get("base") == now["base"] and git(root, "merge-base", "--is-ancestor", str(before.get("branch")), "HEAD") is not None
 
 
+def this_change(root: Path) -> dict:
+    return {
+        "identity": change_identity(root)[0]["value"],
+        "base": base_commit(root),
+        "branch": (git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip(),
+    }
+
+
+def found_hard_to_undo(root: Path, runtime: str) -> list[str]:
+    """What the gates of this change said a revert does not undo. It outlives an edit: only that gate can take it back."""
+    state = load_state(root, runtime)
+    if not state.get("change") or not same_change(root, state["change"], this_change(root)):
+        return []
+    return [f"{item['evidence']} ({agent}: {item['reason']})"
+            for agent, result in sorted(state.get("gates", {}).items()) for item in result.get("hard_to_undo", [])]
+
+
+def judged_digest(root: Path, sources: list[str]) -> str:
+    """The digest of what a reviewer of the code judges it by: every changed file, and of the specification only what
+    it asks of the code. The design, the order of the work and the risks a person accepts may be written down later."""
+    import spec
+    digest = hashlib.sha256()
+    for path in change_identity(root)[1]:
+        file = root / path
+        content = file.read_bytes() if file.is_file() else b"<deleted>"
+        if path in sources and file.is_file():
+            text = content.decode("utf-8", "replace")
+            asked = {name: body for name, body in spec.sections(text).items() if name not in spec.NOT_ASKED_OF_THE_CODE}
+            content = json.dumps([text.split("\n## ", 1)[0], asked], sort_keys=True).encode() if asked else content
+        digest.update(path.encode() + b"\0" + content + b"\0")
+    return digest.hexdigest()[:16]
+
+
+def keep_unaffected(root: Path, runtime: str, plan: dict) -> list[str]:
+    """Carry forward the gates that judge code when nothing they judge was edited. Returns the gates kept.
+
+    This is what happens when the lane rises after the code was written: a design is added to the specification and
+    approved, and the code is the code they already passed. A gate that now calls for another model runs again.
+    """
+    gates, identity, kept = load_gates(root, runtime), plan["change_identity"]["value"], []
+    digest, models = judged_digest(root, plan["accepted_behavior_sources"]), configured_models(root, runtime)
+    for entry in plan["agents"]:
+        agent, result = entry["agent"], gates.get(entry["agent"])
+        if (agent not in JUDGE_CODE or entry["applicability"] != "REQUIRED" or not result or result["decision"] not in PASSING
+                or result["change_identity"] == identity or result.get("judged") != digest
+                or result.get("model") != models.get(entry["model_tier"])):
+            continue
+        reason = "only the design, the slices or the accepted risks of the specification were edited, no code and no criterion"
+        result.setdefault("carried_forward", []).append({"from": result["change_identity"], "reason": reason})
+        result["change_identity"] = identity
+        kept.append(agent)
+        remember(root, runtime, {"event": "carry-forward", "agent": agent, "decision": result["decision"],
+                                 "change_identity": identity, "reason": reason})
+    if kept:
+        save_gates(root, runtime, gates)
+    return kept
+
+
 def open_change(root: Path, runtime: str) -> str | None:
     """Say which change the recorded results belong to. When it is a new one, file the previous review and start empty.
 
     Returns where the previous review went, or None when the same change goes on.
     """
     state, folder = load_state(root, runtime), state_dir(root, runtime)
-    now = {
-        "identity": change_identity(root)[0]["value"],
-        "base": base_commit(root),
-        "branch": (git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip(),
-    }
+    now = this_change(root)
     before, closed = state.get("change"), None
     if before and not same_change(root, before, now):
         target = folder / "history" / before["history"]
@@ -1190,7 +1269,46 @@ def unrouted_triggers(root: Path, runtime: str) -> list[tuple[str, dict]]:
             for trigger in result.get("reported_triggers", []) if trigger["dimension"] not in planned]
 
 
+def rising(root: Path, runtime: str) -> list[str]:
+    """What a gate says a revert does not undo, while the plan still reviews the change as one that can be undone."""
+    try:
+        plan = parse((state_dir(root, runtime) / "routing-plan.yaml").read_text(encoding="utf-8"))
+    except (OSError, RouteError):
+        return []
+    return found_hard_to_undo(root, runtime) if plan.get("lane") in ("DIRECT", "SPEC") else []
+
+
+def unaccepted_risks(root: Path, runtime: str) -> list[tuple[str, str]]:
+    """(id, text) of the risks the gates saw the specification leave out, that no person has accepted."""
+    state = load_state(root, runtime)
+    accepted = [(a["agent"], a["risk"]) for a in state.get("accepted_risks", [])]
+    return [(f"{agent}-{number}", risk) for agent, result in sorted(state.get("gates", {}).items())
+            for number, risk in enumerate(result.get("risks", []), 1) if (agent, risk) not in accepted]
+
+
+def cmd_accept(args: argparse.Namespace) -> int:
+    """Record that a person accepts a risk a gate reported. It edits no file of the change, so no result goes stale."""
+    root = Path(args.project).resolve()
+    waiting, state = dict(unaccepted_risks(root, args.runtime)), load_state(root, args.runtime)
+    unknown = [risk for risk in args.risk if risk not in waiting]
+    if unknown:
+        raise RouteError(f"no risk waits to be accepted as {', '.join(unknown)}. Waiting: {', '.join(waiting) or 'none'}")
+    for identifier in dict.fromkeys(args.risk):
+        entry = {"agent": identifier.rsplit("-", 1)[0], "risk": waiting[identifier]}
+        state.setdefault("accepted_risks", []).append(entry)
+        print(f"accepted: {entry['risk']} ({entry['agent']})")
+    save_state(root, args.runtime, state)
+    for identifier in dict.fromkeys(args.risk):
+        remember(root, args.runtime, {"event": "accept", "agent": identifier.rsplit("-", 1)[0], "risk": waiting[identifier]})
+    print(describe_next(root, args.runtime))
+    return 0
+
+
 def describe_next(root: Path, runtime: str) -> str:
+    hard = rising(root, runtime)
+    if hard:
+        return ("next: reverting the commit does not undo this change: " + "; ".join(hard) + ". Rerun `route.py plan` with the same "
+                "arguments: it puts the change in DESIGN. Write the `## Design`, have the user approve it, and run only the gates it then asks for.")
     reported = unrouted_triggers(root, runtime)
     if reported:
         flags = " ".join(f'--trigger "{t["dimension"]}={t["evidence"]}"' for _, t in reported)
@@ -1209,6 +1327,27 @@ def describe_next(root: Path, runtime: str) -> str:
     return f"next: run `route.py ready --runtime {runtime}`"
 
 
+def parse_hard_to_undo(raw: str) -> dict:
+    name, separator, evidence = raw.partition("=")
+    name, evidence = name.strip().upper(), evidence.strip()
+    if name not in HARD_TO_UNDO or not separator or not evidence:
+        raise RouteError('--hard-to-undo names the entry that is true of the change and says why: --hard-to-undo "OUTSIDE=it emails every '
+                         'customer". An --undo sentence that is only imprecise is corrected, and none of this is needed. Entries:\n' +
+                         "\n".join(f"  {key}: {text}" for key, text in HARD_TO_UNDO.items()))
+    return {"reason": name, "evidence": evidence}
+
+
+def judged_with(root: Path, runtime: str, agent: str) -> dict:
+    """What a gate judged and the model it was routed to, so a later plan can tell whether the result still holds."""
+    try:
+        plan = parse((state_dir(root, runtime) / "routing-plan.yaml").read_text(encoding="utf-8"))
+        routed = next(e["model_tier"] for e in plan["agents"] if e["agent"] == agent)
+    except (OSError, RouteError, KeyError, StopIteration):
+        return {}
+    return {"judged": judged_digest(root, plan.get("accepted_behavior_sources") or []),
+            "model": configured_models(root, runtime).get(routed)}
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     root = Path(args.project).resolve()
     identity, _ = change_identity(root)
@@ -1217,8 +1356,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
         previous = gates.get(args.agent)
         if not previous or previous["decision"] not in PASSING:
             raise RouteError(f"{args.agent} has no passing result to carry forward; run the gate instead")
-        if args.decision or args.report or args.condition or args.trigger:
-            raise RouteError("--carry-forward keeps the recorded decision; do not combine it with --decision, --report, --condition or --trigger")
+        if args.decision or args.report or args.condition or args.trigger or args.risk or args.hard_to_undo:
+            raise RouteError("--carry-forward keeps the recorded result; do not combine it with any other option")
         if previous["change_identity"] == identity["value"]:
             print(f"{args.agent}: already recorded for the current change")
             return 0
@@ -1250,6 +1389,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
         raise RouteError("PASS_WITH_CONDITIONS needs at least one --condition")
     if args.decision == "PASS" and conditions:
         raise RouteError("PASS takes no --condition; use PASS_WITH_CONDITIONS")
+    hard = [parse_hard_to_undo(raw) for raw in args.hard_to_undo or []]
+    risks = list(dict.fromkeys(" ".join(risk.split()) for risk in args.risk or [] if risk.strip()))
     try:
         shown = report.resolve().relative_to(root).as_posix()
     except ValueError:
@@ -1264,9 +1405,16 @@ def cmd_gate(args: argparse.Namespace) -> int:
     reported = [{"dimension": t["dimension"], "evidence": t["evidence"]} for t in map(parse_trigger, args.trigger or [])]
     if reported:
         gates[args.agent]["reported_triggers"] = reported
+    if hard:
+        gates[args.agent]["hard_to_undo"] = hard
+    if risks:
+        gates[args.agent]["risks"] = risks
+    if args.agent in JUDGE_CODE:
+        gates[args.agent].update(judged_with(root, args.runtime, args.agent))
     save_gates(root, args.runtime, gates)
     remember(root, args.runtime, {"event": "gate", "agent": args.agent, "decision": args.decision, "change_identity": identity["value"],
-                                  "conditions": conditions, "reported_triggers": reported}, report)
+                                  "conditions": conditions, "reported_triggers": reported,
+                                  "hard_to_undo": hard, "risks": risks}, report)
     print(f"{args.agent}: {args.decision} recorded for {identity['value']}")
     print(describe_next(root, args.runtime))
     return 0
@@ -1314,6 +1462,14 @@ def readiness(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
             if not report.is_file() or hashlib.sha256(report.read_bytes()).hexdigest()[:16] != result["report_sha256"]:
                 missing.append(f"{agent}: report {result['report']} is missing or was changed after the result was recorded")
             conditions += [f"{agent}: {condition}" for condition in result["conditions"]]
+    for hard in rising(root, runtime):
+        missing.append(f"reverting the commit does not undo this change: {hard}; rerun `route.py plan`, which puts it in DESIGN")
+    for identifier, risk in unaccepted_risks(root, runtime):
+        conditions.append(f"{identifier}, a risk the specification leaves out: {risk}; a person accepts it with "
+                          f"`python3 .harness/bin/route.py accept --runtime {runtime} --risk {identifier}`, or it is fixed")
+    unread = unapproved_risks(plan, root)
+    if unread:
+        conditions.append(unread)
     judged = sorted(p for p in paths if (protection(p) or ("", ""))[0] == "quality-config")
     if judged:
         conditions.append("the change edits the checks that judge it; a person must review: " + ", ".join(judged))
@@ -1344,12 +1500,14 @@ def readiness(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
 
 def notes(root: Path, runtime: str) -> list[str]:
     """What a person reading the result should know and has nothing to resolve: how the change is undone, when that
-    is what made its review lighter, and which gates kept a passing result after an edit."""
+    is what made its review lighter, which risks a person accepted, and which gates kept a passing result after an edit."""
     plan = parse((state_dir(root, runtime) / "routing-plan.yaml").read_text(encoding="utf-8"))
     gates = load_gates(root, runtime)
     lines = []
     if plan.get("undo") and plan["lane"] == "SPEC" and any(t["dimension"] in DESIGN_TRIGGERS for t in plan["risk_triggers"]):
         lines.append(f"reviewed as a change that can be undone: {plan['undo']}")
+    lines += [f"risk accepted by a person: {a['risk']} ({a['agent']})"
+              for a in load_state(root, runtime).get("accepted_risks", []) if a["risk"] in gates.get(a["agent"], {}).get("risks", [])]
     for entry in plan["agents"]:
         kept = gates.get(entry["agent"], {}).get("carried_forward") if entry["applicability"] == "REQUIRED" else None
         if kept:
@@ -1630,10 +1788,20 @@ def main(argv: list[str] | None = None) -> int:
     gate.add_argument("--condition", action="append", help="repeatable; required for PASS_WITH_CONDITIONS")
     gate.add_argument("--trigger", action="append",
                       help='repeatable: "DIMENSION=what the gate saw", for a risk outside this gate\'s own scope')
+    gate.add_argument("--risk", action="append",
+                      help="repeatable: what can go wrong because the specification leaves something out, when that is not a defect; a person accepts it")
+    gate.add_argument("--hard-to-undo", action="append",
+                      help='repeatable: "ENTRY=why", when an entry under HARD TO UNDO in `vocabulary` is true of the change; it moves to DESIGN')
     gate.add_argument("--carry-forward", metavar="REASON",
                       help="keep a passing result after an edit that does not invalidate it, with the reason")
     gate.add_argument("--project", default=".")
     gate.set_defaults(func=cmd_gate)
+
+    accept = sub.add_parser("accept", help="Record that a person accepts a risk a gate reported with --risk")
+    accept.add_argument("--runtime", required=True, choices=RUNTIMES)
+    accept.add_argument("--risk", action="append", required=True, help="repeatable: the id `route.py ready` prints, such as security-1")
+    accept.add_argument("--project", default=".")
+    accept.set_defaults(func=cmd_accept)
 
     ready = sub.add_parser("ready", help="Final Pre-PR Gate: is every required gate passed for the current change?")
     ready.add_argument("--runtime", required=True, choices=RUNTIMES)
