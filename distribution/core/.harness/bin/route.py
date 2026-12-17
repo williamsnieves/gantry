@@ -1287,28 +1287,55 @@ def rising(root: Path, runtime: str) -> list[str]:
     return found_hard_to_undo(root, runtime) if plan.get("lane") in ("DIRECT", "SPEC") else []
 
 
-def unaccepted_risks(root: Path, runtime: str) -> list[tuple[str, str]]:
-    """(id, text) of the risks the gates saw the specification leave out, that no person has accepted."""
+def reported_risks(root: Path, runtime: str) -> dict[str, tuple[str, str]]:
+    """{id: (agent, text)} of every risk the gates saw the specification leave out."""
+    return {f"{agent}-{number}": (agent, risk) for agent, result in sorted(load_gates(root, runtime).items())
+            for number, risk in enumerate(result.get("risks", []), 1)}
+
+
+def unaccepted_risks(root: Path, runtime: str) -> list[list[tuple[str, str]]]:
+    """The risks no person has accepted, each as the [(id, text), ...] of the gates that reported it.
+
+    Reviewer says which reports are the same risk. It is matched by text, so
+    a gate that runs again and says something else is asked about again.
+    """
     state = load_state(root, runtime)
     accepted = [(a["agent"], a["risk"]) for a in state.get("accepted_risks", [])]
-    return [(f"{agent}-{number}", risk) for agent, result in sorted(state.get("gates", {}).items())
-            for number, risk in enumerate(result.get("risks", []), 1) if (agent, risk) not in accepted]
+    waiting = {key: risk for key, risk in reported_risks(root, runtime).items() if risk not in accepted}
+    groups = []
+    for same in state.get("gates", {}).get("reviewer", {}).get("same_risks", []):
+        members = [key for item in same for key, risk in waiting.items() if risk == tuple(item)]
+        if members:
+            groups.append([(key, waiting.pop(key)[1]) for key in dict.fromkeys(members)])
+    return groups + [[(key, risk)] for key, (_, risk) in waiting.items()]
+
+
+def parse_same_risk(raw: str, known: dict[str, tuple[str, str]], taken: set[str]) -> list[list[str]]:
+    keys = list(dict.fromkeys(key.strip() for key in raw.split(",") if key.strip()))
+    unknown = [key for key in keys if key not in known]
+    if unknown or len(keys) < 2:
+        raise RouteError(f'--same-risk names two or more recorded risks: --same-risk "security-1,qa-1". Recorded: {", ".join(known) or "none"}')
+    if taken & set(keys):
+        raise RouteError(f"--same-risk names {', '.join(sorted(taken & set(keys)))} in two groups")
+    taken.update(keys)
+    return [list(known[key]) for key in keys]
 
 
 def cmd_accept(args: argparse.Namespace) -> int:
     """Record that a person accepts a risk a gate reported. It edits no file of the change, so no result goes stale."""
     root = Path(args.project).resolve()
-    waiting, state = dict(unaccepted_risks(root, args.runtime)), load_state(root, args.runtime)
+    groups, state = unaccepted_risks(root, args.runtime), load_state(root, args.runtime)
+    waiting = {key: risk for group in groups for key, risk in group}
     unknown = [risk for risk in args.risk if risk not in waiting]
     if unknown:
         raise RouteError(f"no risk waits to be accepted as {', '.join(unknown)}. Waiting: {', '.join(waiting) or 'none'}")
-    for identifier in dict.fromkeys(args.risk):
-        entry = {"agent": identifier.rsplit("-", 1)[0], "risk": waiting[identifier]}
-        state.setdefault("accepted_risks", []).append(entry)
-        print(f"accepted: {entry['risk']} ({entry['agent']})")
+    entries = [{"agent": key.rsplit("-", 1)[0], "risk": risk}
+               for group in groups if {key for key, _ in group} & set(args.risk) for key, risk in group]
+    state.setdefault("accepted_risks", []).extend(entries)
     save_state(root, args.runtime, state)
-    for identifier in dict.fromkeys(args.risk):
-        remember(root, args.runtime, {"event": "accept", "agent": identifier.rsplit("-", 1)[0], "risk": waiting[identifier]})
+    for entry in entries:
+        print(f"accepted: {entry['risk']} ({entry['agent']})")
+        remember(root, args.runtime, {"event": "accept", **entry})
     print(describe_next(root, args.runtime))
     return 0
 
@@ -1365,7 +1392,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         previous = gates.get(args.agent)
         if not previous or previous["decision"] not in PASSING:
             raise RouteError(f"{args.agent} has no passing result to carry forward; run the gate instead")
-        if args.decision or args.report or args.condition or args.trigger or args.risk or args.hard_to_undo:
+        if args.decision or args.report or args.condition or args.trigger or args.risk or args.same_risk or args.hard_to_undo:
             raise RouteError("--carry-forward keeps the recorded result; do not combine it with any other option")
         if previous["change_identity"] == identity["value"]:
             print(f"{args.agent}: already recorded for the current change")
@@ -1400,6 +1427,10 @@ def cmd_gate(args: argparse.Namespace) -> int:
         raise RouteError("PASS takes no --condition; use PASS_WITH_CONDITIONS")
     hard = [parse_hard_to_undo(raw) for raw in args.hard_to_undo or []]
     risks = list(dict.fromkeys(" ".join(risk.split()) for risk in args.risk or [] if risk.strip()))
+    if args.same_risk and args.agent != "reviewer":
+        raise RouteError("--same-risk is for reviewer, the gate that reads the reports of the others")
+    others, taken = {key: risk for key, risk in reported_risks(root, args.runtime).items() if risk[0] != "reviewer"}, set()
+    same = [parse_same_risk(raw, others, taken) for raw in args.same_risk or []]
     try:
         shown = report.resolve().relative_to(root).as_posix()
     except ValueError:
@@ -1418,6 +1449,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
         gates[args.agent]["hard_to_undo"] = hard
     if risks:
         gates[args.agent]["risks"] = risks
+    if same:
+        gates[args.agent]["same_risks"] = same
     if args.agent in JUDGE_CODE:
         gates[args.agent].update(judged_with(root, args.runtime, args.agent))
     save_gates(root, args.runtime, gates)
@@ -1473,8 +1506,9 @@ def readiness(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
             conditions += [f"{agent}: {condition}" for condition in result["conditions"]]
     for hard in rising(root, runtime):
         missing.append(f"reverting the commit does not undo this change: {hard}; rerun `route.py plan`, which puts it in DESIGN")
-    for identifier, risk in unaccepted_risks(root, runtime):
-        conditions.append(f"{identifier}, a risk the specification leaves out: {risk}; a person accepts it with "
+    for (identifier, risk), *same in unaccepted_risks(root, runtime):
+        others = "".join(f" | {key} says: {text}" for key, text in same)
+        conditions.append(f"{identifier}, a risk the specification leaves out: {risk}{others} | a person accepts it with "
                           f"`python3 .harness/bin/route.py accept --runtime {runtime} --risk {identifier}`, or it is fixed")
     unread = unapproved_risks(plan, root)
     if unread:
@@ -1799,6 +1833,8 @@ def main(argv: list[str] | None = None) -> int:
                       help='repeatable: "DIMENSION=what the gate saw", for a risk outside this gate\'s own scope')
     gate.add_argument("--risk", action="append",
                       help="repeatable: what can go wrong because the specification leaves something out, when that is not a defect; a person accepts it")
+    gate.add_argument("--same-risk", action="append",
+                      help='reviewer only, repeatable: "security-1,qa-1", risks of other gates that are one, so that a person is asked once')
     gate.add_argument("--hard-to-undo", action="append",
                       help='repeatable: "ENTRY=why", when an entry under HARD TO UNDO in `vocabulary` is true of the change; it moves to DESIGN')
     gate.add_argument("--carry-forward", metavar="REASON",

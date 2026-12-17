@@ -126,7 +126,7 @@ call = project.calls("security")[0]
 assert "Write" in call["args"][call["args"].index("--disallowedTools"):] and "--strict-mcp-config" in call["args"] and call["ttl"] == "5m"
 assert not any(a.startswith("Bash") for a in call["args"])
 assert "+rows = 'first version'" in call["prompt"] and "AC-1: a file is downloaded" in call["prompt"]  # an untracked file is in the diff
-assert "not approved by a person" in call["prompt"] and "nothing is stored and nothing is sent" in call["prompt"] and "CHECKS: PASS" in call["prompt"]
+assert "not approved by a person, which this lane does not need" in call["prompt"] and "nothing is stored and nothing is sent" in call["prompt"] and "CHECKS: PASS" in call["prompt"]
 assert call["prompt"].count("AC-1: a file is downloaded") == 1  # the new specification is given once
 assert "gate-report" not in call["prompt"] and "security: PASS" in project.calls("reviewer")[0]["prompt"]
 assert (project.state / "artifacts/security-report.md").read_text() == "# security\n\nRead it all.\n"  # the report, without the verdict
@@ -134,6 +134,19 @@ log = [json.loads(line) for line in next((project.state / "history").glob("*/log
 assert [e["cost_usd"] for e in log if e["event"] == "launch"] == [0.25] * 4, log
 # Nothing is stale, so running it again launches nothing.
 assert project.review().startswith("REVIEW: READY\n") and len(project.calls()) == 4
+
+# One risk that two gates report is asked once; a gate whose only condition is that risk has passed.
+project = Project()
+project.answer("security", {"verdict": {"decision": "PASS_WITH_CONDITIONS", "risks": ["no cap"]}})
+project.answer("qa", {"verdict": {"risks": ["the range has no end"]}})
+project.answer("reviewer", {"verdict": {"decision": "PASS_WITH_CONDITIONS", "same_risk": [["security-1", "qa-1"], "qa-1,qa-9"]}})
+out = project.first(UNDO)
+assert "gate: security PASS (" in out and out.count("condition:") == 1 and "security-1, a risk" in out and "qa-1 says: the range has no end" in out, out
+assert "- qa-1: the range has no end" in project.calls("reviewer")[0]["prompt"] and "same_risk" not in project.calls("qa")[0]["prompt"]
+
+project = Project()  # with nothing recorded by the others, its conditions are missing
+project.answer("reviewer", {"verdict": {"decision": "PASS_WITH_CONDITIONS"}})
+assert "reviewer has no result: it passed with conditions and named none" in project.first(UNDO, expect=1)
 
 # A gate that does not pass stops the review; after the fix it sees its report and only what was edited.
 project = Project()

@@ -175,7 +175,7 @@ The routing plan records the lane. When a `SPEC` or `DESIGN` change reaches the 
 A specification can leave something out on purpose, such as a limit on how much can be exported. When that can hurt someone, a person has to say so:
 
 - The specification lists it under `## Accepted risks`. In the `SPEC` lane, where nothing else needs your approval, the final gate carries a condition until you run `spec.py approve <file> --lane SPEC`.
-- A reviewer sees one that is not listed. It is recorded with `route.py gate --risk`, and the final gate carries a condition until it is fixed or you accept it with `python3 .harness/bin/route.py accept --runtime <tool> --risk <id>`. Accepting edits no file, so no review is repeated. The final gate and the receipt then say a person accepted it.
+- A reviewer sees one that is not listed. It is recorded with `route.py gate --risk`, and the final gate carries a condition until it is fixed or you accept it with `python3 .harness/bin/route.py accept --runtime <tool> --risk <id>`. Several gates often report the same risk in other words: Reviewer says which are one, and you are asked once, with the text of each. Accepting edits no file, so no review is repeated. The final gate and the receipt then say a person accepted it.
 
 ## Who runs the review
 

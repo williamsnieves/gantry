@@ -688,6 +688,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "accepted: no limit on the range" in run("accept", "--runtime", "claude", "--risk", "security-1", cwd=project).stdout
     out = ready()
     assert out.startswith("PRE_PR_PASS\n") and "note: risk accepted by a person: no limit on the range" in out, out
+    # Reviewer says which reports are one risk: one question, with every text, and one answer.
+    gate("qa", "PASS", "--risk", "the range has no end")
+    gate("security", "PASS", "--risk", "no cap on the dates", "--risk", "nobody knows who exported")
+    assert "is for reviewer" in gate("qa", "PASS", "--same-risk", "security-1,qa-1", expect=2).stderr
+    for wrong in (["security-1"], ["security-1,qa-7"], ["security-1,qa-1", "qa-1,security-2"]):
+        gate("reviewer", "PASS", *[a for group in wrong for a in ("--same-risk", group)], expect=2)
+    gate("reviewer", "PASS", "--same-risk", "security-1,qa-1")
+    out = ready()
+    assert out.count("condition:") == 2 and "security-1, a risk the specification leaves out: no cap on the dates | qa-1 says: the range has no end |" in out, out
+    out = run("accept", "--runtime", "claude", "--risk", "qa-1", cwd=project).stdout
+    assert "no cap on the dates (security)" in out and "the range has no end (qa)" in out and "nobody knows" not in out, out
+    assert ready().count("condition:") == 1
+    gate("qa", "PASS", "--risk", "something else entirely")  # a new text is a new question, whatever was grouped before
+    assert "condition: qa-1, a risk the specification leaves out: something else entirely | a person" in ready()
+    gate("qa")
     gate("security", "PASS", "--risk", "another risk")  # accepting one risk accepts no other
     assert "condition: security-1, a risk the specification leaves out: another risk" in ready()
     # An entry of the list has to be named; then no sentence outweighs it and the change cannot pass as SPEC.
