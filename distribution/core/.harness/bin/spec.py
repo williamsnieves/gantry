@@ -20,6 +20,8 @@ from pathlib import Path
 
 HEADINGS = ("Problem", "Behavior", "Out of scope", "Slices", "Open questions")
 MAX_WORDS = 800
+# Sections a reviewer of the code does not judge it by; editing them leaves a review of the code standing.
+NOT_ASKED_OF_THE_CODE = ("Problem", "Design", "Slices", "Open questions", "Accepted risks")
 APPROVALS_FILE = ".harness/runtime/approvals.json"
 CRITERION = re.compile(r"^\s*[-*]\s+\**(AC-\d+)\**\s*[:.]\s*(\S.*)$", re.M)
 REFERENCE = re.compile(r"\bAC-\d+\b")
@@ -32,6 +34,13 @@ def sections(text: str) -> dict[str, str]:
     for name, body in zip(parts[1::2], parts[2::2]):
         out[name.strip()] = body.strip()
     return out
+
+
+def accepted_risks(text: str) -> list[str]:
+    """The entries of `## Accepted risks`, an optional section: what is left out and what can happen because of it."""
+    body = sections(text).get("Accepted risks", "")
+    items = [" ".join(item.split()) for item in re.split(r"^\s*[-*]\s+", body, flags=re.M)]
+    return [item for item in items if item and not NOTHING.match(item)]
 
 
 def problems(path: Path, lane: str, rollout: bool = False) -> tuple[list[str], list[str]]:
@@ -64,6 +73,10 @@ def problems(path: Path, lane: str, rollout: bool = False) -> tuple[list[str], l
     if questions and not NOTHING.match(questions):
         count = len(re.findall(r"^\s*[-*\d]", questions, re.M)) or 1
         notes.append(f"{count} open question(s): settle them with the user before building what depends on them")
+    risks = accepted_risks(text)
+    if risks and lane == "SPEC":
+        notes.append(f"{len(risks)} accepted risk(s): show them to the user; the final gate carries a condition until they run "
+                     f"`spec.py approve {path} --lane SPEC`")
     return out, notes
 
 

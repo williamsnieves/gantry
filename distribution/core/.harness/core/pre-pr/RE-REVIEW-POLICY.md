@@ -16,6 +16,9 @@ not:
 rerun everything
 ```
 
+`route.py plan` applies this by itself in one case: when only the design, the slices, the problem, the open questions or
+the accepted risks of the specification were edited, the code reviews, QA, Performance and Security keep their results.
+
 ## Inputs
 
 For each remediation record:

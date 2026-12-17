@@ -158,7 +158,9 @@ Give your agent the request through the `harness-start` skill. The agent builds;
 
 The lane comes from `python3 .harness/bin/route.py lane`, from the same risk triggers that later choose the reviewers; the size of the change is not an input. `python3 .harness/bin/spec.py check` verifies that a specification has its sections, that every acceptance criterion has an id and is delivered by a slice, and that a `DESIGN` change has its design. The agent then builds slice by slice, test first, and `harness-run` reviews the result against the specification.
 
-What separates `SPEC` from `DESIGN` is whether the change can be taken back. `route.py vocabulary` lists what makes a change hard to undo: it changes who may do what, it rewrites existing data, the previous version would misread what the new one wrote, it breaks outside callers, it acts outside the system, or later work is built on it. The agent judges that and writes the `--undo` sentence, which the final gate prints for you. Two things it cannot argue with: a migration in the change that drops or rewrites stored data, and a `SECURITY` change to files under names such as `auth` or `permissions`. Either one puts the change in `DESIGN`.
+What separates `SPEC` from `DESIGN` is whether the change can be taken back. `route.py vocabulary` lists what makes a change hard to undo: it changes who may do what, it rewrites existing data, the previous version would misread what the new one wrote, it breaks outside callers, it acts outside the system, or later work is built on it. Downloading data the person could already read is not on the list. The agent judges that and writes the `--undo` sentence, which the final gate prints for you. Three things it cannot argue with: a migration in the change that drops or rewrites stored data, a `SECURITY` change to files under names such as `auth` or `permissions`, and a reviewer that names the entry of the list that is true of the change. Any of them puts the change in `DESIGN`. A reviewer that only finds the sentence imprecise gets it corrected, and the lane stays.
+
+When the lane rises after the code was written, you are asked to approve the design, and the code reviews, QA, Performance and Security keep their results if only the design was added: what they judged is the same. One that the `DESIGN` lane runs on another model runs again.
 
 The lane also decides how much review follows. In `DESIGN` every routed gate runs. In the other lanes the code reviews, QA, Reviewer and the gate of every declared risk still run; three second looks do not:
 
@@ -167,6 +169,13 @@ The lane also decides how much review follows. In `DESIGN` every routed gate run
 - Backend Architecture Review and Infrastructure, when the only reason for them is a migration that can be undone.
 
 The routing plan records the lane. When a `SPEC` or `DESIGN` change reaches the Final Pre-PR Gate without an existing file passed as `--behavior-source`, the gate still passes but carries a condition saying the accepted behavior was not written down, so a person sees it in the pull request.
+
+### Risks that are left out
+
+A specification can leave something out on purpose, such as a limit on how much can be exported. When that can hurt someone, a person has to say so:
+
+- The specification lists it under `## Accepted risks`. In the `SPEC` lane, where nothing else needs your approval, the final gate carries a condition until you run `spec.py approve <file> --lane SPEC`.
+- A reviewer sees one that is not listed. It is recorded with `route.py gate --risk`, and the final gate carries a condition until it is fixed or you accept it with `python3 .harness/bin/route.py accept --runtime <tool> --risk <id>`. Accepting edits no file, so no review is repeated. The final gate and the receipt then say a person accepted it.
 
 ## Which model runs each gate
 
@@ -402,7 +411,7 @@ SPECIFY
   how much is settled before building follows the risk, not the size
     every runtime: `route.py lane`; `route.py plan` computes the lane again from the change itself
   a risky change is treated as hard to undo unless someone says in writing how it is undone
-    every runtime: `--undo` is recorded in the plan and printed by the final gate; it is not accepted when a migration in the change drops or rewrites stored data, or a SECURITY change touches the code that decides who may do what
+    every runtime: `--undo` is recorded in the plan and printed by the final gate; it is not accepted when a migration in the change drops or rewrites stored data, a SECURITY change touches the code that decides who may do what, or a gate recorded with `--hard-to-undo` which entry of the list is true of it
   a specification has its criteria, and each criterion is delivered by a slice
     every runtime: `spec.py check`
   a design is approved by a person
@@ -442,6 +451,9 @@ REVIEW
     every runtime: `route.py gate` refuses its rejection while every check the project lists passes on that version; what it saw by reading is recorded as a trigger, and the gate that owns that risk judges it
   a risk a gate sees outside its own scope is not lost under its pass
     every runtime: `route.py gate --trigger` records it; the router asks for the plan to be rerun with it, and the final gate carries a condition while no routed gate has judged it
+  a risk the specification leaves out is accepted by a person, not by the agent that wrote it
+    every runtime: `route.py gate --risk` records what a gate saw, and a specification may list its own under `## Accepted risks`; the final gate carries a condition for each until `route.py accept` or `spec.py approve` was run
+    with hooks: both commands ask the person to confirm; a reviewing agent cannot run them
   a result counts only for the version of the change it judged
     every runtime: results are tied to a digest of the change; an edit makes them stale
 RELEASE

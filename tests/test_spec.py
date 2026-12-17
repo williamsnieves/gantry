@@ -87,4 +87,11 @@ assert recorded["docs/specs/filter.md"]["sha256"] == hashlib.sha256(designed.enc
 outside = subprocess.run([sys.executable, str(CHECKER), "approve", "/etc/hosts", "--project", str(work)], capture_output=True, text=True)
 assert outside.returncode == 1 and "outside the project" in outside.stdout
 
+# Accepted risks are optional, and in the SPEC lane the reader is told that they wait for a person.
+risky = GOOD.replace("## Slices", "## Accepted risks\n- No limit on the range: a long export\n  is slow.\n- No audit: nobody knows who exported.\n\n## Slices")
+code, out = check(risky)
+assert code == 0 and "note: 2 accepted risk(s)" in out and "--lane SPEC" in out, out
+assert "accepted risk" not in check(GOOD)[1]
+assert "accepted risk" not in check(GOOD.replace("## Slices", "## Accepted risks\nNone.\n\n## Slices"))[1]
+
 print("SPEC TESTS: PASS")

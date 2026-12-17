@@ -158,6 +158,9 @@ with tempfile.TemporaryDirectory() as tmp:
     refused = asked("python3 .harness/bin/spec.py approve docs/specs/filter.md", agent="reviewer")
     assert refused["permissionDecision"] == "deny" and "the user's decision" in refused["permissionDecisionReason"]
     denied("Write", file_path=".harness/runtime/approvals.json")
+    accepting = "python3 .harness/bin/route.py accept --runtime claude --risk security-1"
+    assert asked(accepting)["permissionDecision"] == "ask" and "accept a risk" in asked(accepting)["permissionDecisionReason"]
+    assert asked(accepting, agent="security")["permissionDecision"] == "deny"
 
     (project / "src/app.ts").write_text("export const a = 3;\n")  # a post-gate edit makes readiness stale
     assert "edited after the routing plan" in denied("Bash", command="gh pr create --fill")
