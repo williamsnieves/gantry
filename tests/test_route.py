@@ -176,7 +176,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     assert "no routing plan" in ready("PRE_PR_BLOCKED")
     plan()
-    required = ["validator", "backend-code-review", "qa", "detail-analyst", "reviewer"]
+    required = ["validator", "backend-code-review", "qa", "reviewer"]
     out = ready("PRE_PR_BLOCKED")
     assert all(f"{agent}: required gate has no recorded result" in out for agent in required), out
 
@@ -184,16 +184,15 @@ with tempfile.TemporaryDirectory() as tmp:
     following = lambda: run("next", "--runtime", "claude", cwd=project).stdout.strip()
     assert following() == "next: run validator", following()
     out = gate("validator", "CHANGES_REQUIRED").stdout
-    assert "next: stop. validator did not pass; do not run backend-code-review, qa, detail-analyst, reviewer" in out, out
+    assert "next: stop. validator did not pass; do not run backend-code-review, qa, reviewer" in out, out
     out = ready("PRE_PR_BLOCKED")
     assert "validator: CHANGES_REQUIRED" in out and "qa: not run, the review stopped when validator did not pass" in out, out
     assert "next: run backend-code-review, qa" in gate("validator", "PASS").stdout
     # A stage is finished before it stops: the specialists were launched together.
     assert "next: run qa" in gate("backend-code-review", "BLOCKED").stdout
     out = gate("qa", "PASS").stdout
-    assert "next: stop. backend-code-review did not pass; do not run detail-analyst, reviewer" in out, out
-    assert "next: run detail-analyst" in gate("backend-code-review", "PASS").stdout
-    assert "next: run reviewer" in gate("detail-analyst", "PASS").stdout
+    assert "next: stop. backend-code-review did not pass; do not run reviewer" in out, out
+    assert "next: run reviewer" in gate("backend-code-review", "PASS").stdout
     assert "next: run `route.py ready --runtime claude`" in gate("reviewer", "PASS").stdout
     (project / ".harness/runtime/claude/gates.json").unlink()
 
@@ -208,7 +207,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "reviewer: required gate has no recorded result" in ready("PRE_PR_BLOCKED")
     assert "pillar:" not in ready("PRE_PR_BLOCKED")
     gate("reviewer", "PASS")
-    assert "pillar: quality: validator PASS, backend-code-review PASS, qa PASS, detail-analyst PASS, reviewer PASS" in ready("PRE_PR_PASS")
+    assert "pillar: quality: validator PASS, backend-code-review PASS, qa PASS, reviewer PASS" in ready("PRE_PR_PASS")
 
     # A change in the SPEC or DESIGN lane that names no specification passes, with a condition that says so.
     plan_file = project / ".harness/runtime/claude/routing-plan.yaml"
@@ -230,8 +229,11 @@ with tempfile.TemporaryDirectory() as tmp:
                    *[a for source in sources for a in ("--behavior-source", source)], cwd=project).stdout
 
     assert "Lane: DESIGN" in design("docs/specs/change.md") and "no person approved docs/specs/change.md" in design("docs/specs/change.md")
-    for agent in required:
-        gate(agent, "PASS")
+    for agent in required[:-1]:
+        out = gate(agent, "PASS").stdout
+    assert "next: run detail-analyst" in out, out  # a change that is hard to undo is also read for completeness, before Reviewer
+    gate("detail-analyst", "PASS")
+    gate("reviewer", "PASS")
     assert "spec.py approve docs/specs/change.md" in ready("PRE_PR_PASS_WITH_CONDITIONS")
     approvals = project / ".harness/runtime/approvals.json"
     approvals.write_text(json.dumps({"docs/specs/change.md": {"sha256": hashlib.sha256(b"# Change\n").hexdigest()}}))
@@ -277,16 +279,16 @@ with tempfile.TemporaryDirectory() as tmp:
     (project / "src/app.ts").write_text("export const a = 3;\n")
     assert "edited after the routing plan" in ready("PRE_PR_BLOCKED")
     plan()
-    assert ready("PRE_PR_BLOCKED").count("result is stale") == 5
+    assert ready("PRE_PR_BLOCKED").count("result is stale") == 4
     # Rerun the invalidated gates, carry the others forward with a reason.
-    for agent in ("validator", "backend-code-review", "qa"):
+    for agent in ("validator", "backend-code-review"):
         gate(agent, "PASS")
-    run("gate", "--runtime", "claude", "--agent", "detail-analyst", "--carry-forward", "no spec or doc touched", cwd=project)
+    run("gate", "--runtime", "claude", "--agent", "qa", "--carry-forward", "no spec or doc touched", cwd=project)
     run("gate", "--runtime", "claude", "--agent", "reviewer", "--carry-forward", "x", "--decision", "PASS", cwd=project, expect=2)
     gate("reviewer", "PASS")
     # A kept result is said, but it is not something left to resolve: the change still passes clean.
     out = ready("PRE_PR_PASS")
-    assert "note: detail-analyst judged an earlier version and was not run again after 1 edit: no spec or doc touched" in out, out
+    assert "note: qa judged an earlier version and was not run again after 1 edit: no spec or doc touched" in out, out
     assert "condition:" not in out, out
 
     # A change that edits the checks that judge it always carries a condition for a person.
@@ -399,7 +401,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def review():
         run("plan", "--runtime", "claude", "--work-mode", "IMPLEMENTATION", "--scope", "BACKEND", cwd=project)
-        for agent in ("validator", "backend-code-review", "detail-analyst", "reviewer"):
+        for agent in ("validator", "backend-code-review", "reviewer"):
             (reports / f"{agent}-report.md").write_text(f"# {agent}\n")
             run("gate", "--runtime", "claude", "--agent", agent, "--decision", "PASS",
                 "--report", f".harness/runtime/claude/artifacts/{agent}-report.md", cwd=project)
@@ -419,7 +421,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert written["status"] == "PRE_PR_PASS" and written["gates"]["reviewer"] == "PASS" and written["lane"] == "DIRECT", written
     assert written["change"] == "sha256:" + first[:-5]
     # The gate says, pillar by pillar, who judged the change; a pillar nobody judged is said, not left out.
-    assert "  pillar: quality: validator PASS, backend-code-review PASS, detail-analyst PASS, reviewer PASS" in out, out
+    assert "  pillar: quality: validator PASS, backend-code-review PASS, reviewer PASS" in out, out
     assert "  pillar: security: added lines scanned for secrets and risky patterns; no specialist gate ran, no SECURITY trigger" in out, out
     assert "  pillar: scalability: no specialist gate ran, no PERFORMANCE or INFRASTRUCTURE trigger was declared or detected" in out, out
     assert len(written["pillars"]) == 4 and written["pillars"][2].startswith("performance: added lines scanned for queries in loops and unbounded reads; no specialist gate ran"), written
@@ -428,7 +430,7 @@ with tempfile.TemporaryDirectory() as tmp:
     git(project, "add", "-A")
     git(project, "commit", "-q", "-m", "change")
     out = verify("--base", "main")
-    assert out.startswith("REVIEW RECEIPT: PASS (PRE_PR_PASS, 2 files, gates: validator, backend-code-review, detail-analyst, reviewer)"), out
+    assert out.startswith("REVIEW RECEIPT: PASS (PRE_PR_PASS, 2 files, gates: validator, backend-code-review, reviewer)"), out
     assert "  pillar: performance: added lines scanned" in out, out
     # An edit after the review is a version nobody reviewed, committed or not.
     (project / "src/app.ts").write_text("export const a = 3;\n")
@@ -527,12 +529,97 @@ with tempfile.TemporaryDirectory() as tmp:
     out = run(*plan_args, "--trigger", "BEHAVIORAL=x", cwd=project).stdout
     assert "[fast: haiku]" in out and "[standard: sonnet]" in out and "[deep]" in out, out
     assert out.rstrip().endswith("next: run validator\nmodels: launch validator=haiku"), out
-    assert route.gate_models(project, "claude") == {"validator": "haiku", "backend-code-review": "sonnet", "qa": "sonnet",
-                                                    "detail-analyst": "sonnet"}, route.gate_models(project, "claude")
+    assert route.gate_models(project, "claude") == {"validator": "haiku", "backend-code-review": "sonnet", "qa": "sonnet"}, route.gate_models(project, "claude")
     # The same gates on a change in the DESIGN lane move up a tier.
     out = run(*plan_args, "--trigger", "DATA_INTEGRITY=x", cwd=project).stdout
     assert "[standard: sonnet]" in out and "[fast" not in out and out.count("[deep]") >= 3, out
     assert route.gate_models(project, "claude") == {"validator": "sonnet"}, route.gate_models(project, "claude")
+# What separates SPEC from DESIGN is whether the change can be taken back, and a risky one cannot until someone says how.
+UNDO = "revert the commit; the new column stays and nothing reads it"
+undoable = lambda *extra: run("lane", "--work-mode", "IMPLEMENTATION", "--trigger", "SECURITY=x", "--trigger", "MIGRATION=x", *extra).stdout
+assert undoable().startswith("lane: DESIGN") and "undo: if none of these is true" in undoable() and route.HARD_TO_UNDO[0] in undoable()
+assert undoable("--undo", UNDO).startswith("lane: SPEC\nwhy: trigger SECURITY, MIGRATION, and it can be undone: revert the commit")
+assert "--rollout" in undoable("--undo", UNDO)  # lighter before building, not at the release
+run("lane", "--work-mode", "IMPLEMENTATION", "--trigger", "SECURITY=x", "--undo", "revert it", expect=2)
+assert run("lane", "--work-mode", "MIGRATION", "--undo", UNDO).stdout.startswith("lane: DESIGN")
+assert all(text in run("vocabulary").stdout for text in route.HARD_TO_UNDO)
+
+# The changed files are checked against that statement.
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    destroys = {
+        "migrations/0001_a.sql": "ALTER TABLE a DROP COLUMN b;", "db/migrations/2.sql": "create table n(x);\ninsert into n select x from a;\ndrop table a;",
+        "migrations/3.sql": "UPDATE a SET b = b * 100;", "migrations/4.sql": "DELETE FROM a WHERE b IS NULL;",
+        "app/alembic/versions/5.py": "def upgrade():\n    op.drop_column('a', 'b')\n\ndef downgrade():\n    pass\n",
+        "migrations/6.js": "exports.up = k => k.schema.dropTable('a')\nexports.down = k => null\n",
+        "app/migrations/0007_x.py": "operations = [migrations.RemoveField('a', 'b')]",
+        "migrations/8.sql": "ALTER TABLE a ALTER COLUMN b TYPE bigint;",
+    }
+    keeps = {
+        "migrations/0001_a.sql": "-- DROP TABLE was considered\nALTER TABLE a ADD COLUMN b INTEGER NOT NULL DEFAULT 30;\n/* UPDATE a SET b = 1 */\nDROP INDEX i;",
+        "migrations/undo/0001_a.sql": "DROP TABLE a;", "migrations/2.down.sql": "DROP TABLE a;",
+        "app/alembic/versions/5.py": "def upgrade():\n    op.add_column('a', 'b')\n\ndef downgrade():\n    op.drop_column('a', 'b')\n",
+        "migrations/6.js": "exports.up = k => k.schema.createTable('a')\nexports.down = k => k.schema.dropTable('a')\n",
+        "migrations/9.sql": "-- +goose Up\nCREATE TABLE a (b REFERENCES c ON UPDATE CASCADE);\nINSERT INTO a VALUES (1) ON CONFLICT DO UPDATE SET b = 2;\n-- +goose Down\nDROP TABLE a;",
+        "src/repository.py": "db.execute('DELETE FROM a')",
+    }
+    for files, found in ((destroys, True), (keeps, False)):
+        for name, text in files.items():
+            (project / name).parent.mkdir(parents=True, exist_ok=True)
+            (project / name).write_text(text)
+            assert bool(route.irreversible(project, [name], [])) is found, (name, route.irreversible(project, [name], []))
+    secure = [{"dimension": "SECURITY", "evidence": "x"}]
+    for path, found in (("src/auth/session.py", True), ("src/permissions.ts", True), ("src/authors/list.py", False),
+                        ("tests/auth/test_session.py", False), ("docs/auth/notes.md", False), ("src/export.py", False)):
+        assert bool(route.irreversible(project, [path], secure)) is found, path
+    assert route.irreversible(project, ["src/auth/session.py"], []) == []
+
+# A lighter lane keeps every gate that judges the code or a declared risk, and the plan says why each of the others is not there.
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    git(project, "init", "-q", "-b", "main")
+    (project / ".harness").mkdir()
+    (project / ".harness/.gitignore").write_text("runtime/\n")
+    (project / "docs").mkdir()
+    (project / "docs/spec.md").write_text("# Spec\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "base")
+    git(project, "checkout", "-q", "-b", "feature")
+    (project / "migrations").mkdir()
+    (project / "migrations/1.sql").write_text("ALTER TABLE a ADD COLUMN note TEXT;\n")
+    plan_file = project / ".harness/runtime/claude/routing-plan.yaml"
+
+    def plan(*extra):
+        out = run("plan", "--runtime", "claude", "--work-mode", "IMPLEMENTATION", "--scope", "BACKEND", "--trigger", "BEHAVIORAL=x",
+                  "--trigger", "SECURITY=x", "--behavior-source", "docs/spec.md", *extra, cwd=project).stdout
+        assert "ROUTING PLAN: PASS" in run("check", str(plan_file)).stdout
+        return out, [e["agent"] for e in yaml.safe_load(plan_file.read_text())["agents"] if e["applicability"] == "REQUIRED"]
+
+    out, gates = plan()
+    assert "Lane: DESIGN" in out and gates == ["validator", "backend-code-review", "backend-architecture-review", "qa", "security",
+                                               "infrastructure", "detail-analyst", "reviewer"], (out, gates)
+    out, gates = plan("--undo", UNDO)
+    assert "Lane: SPEC" in out and gates == ["validator", "backend-code-review", "qa", "security", "reviewer"], (out, gates)
+    # A declared infrastructure or architecture risk is still judged.
+    assert {"infrastructure", "backend-architecture-review"} <= set(plan("--undo", UNDO, "--trigger", "INFRASTRUCTURE=x", "--trigger", "ARCHITECTURE=x")[1])
+    (project / "migrations/1.sql").write_text("ALTER TABLE a DROP COLUMN note;\n")
+    out, gates = plan("--undo", UNDO)
+    assert "Lane: DESIGN (reverting the commit does not undo it: migrations/1.sql changes or removes stored data" in out, out
+    assert "detail-analyst" in gates and "no person approved docs/spec.md" in out, out
+    (project / "migrations/1.sql").write_text("ALTER TABLE a ADD COLUMN note TEXT;\n")
+    plan("--undo", UNDO)
+    # Claiming it by hand in the plan invalidates the plan.
+    plan_file.write_text(plan_file.read_text().replace(UNDO, "something else entirely, written by hand"))
+    assert "ROUTING PLAN: FAIL" in run("check", str(plan_file), expect=1).stdout
+    _, gates = plan("--undo", UNDO)
+    for agent in gates:
+        report = project / f".harness/runtime/claude/artifacts/{agent}-report.md"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("fine\n")
+        run("gate", "--runtime", "claude", "--agent", agent, "--decision", "PASS", "--report", str(report), cwd=project)
+    out = run("ready", "--runtime", "claude", cwd=project).stdout
+    assert out.startswith("PRE_PR_PASS\n") and f"note: reviewed as a change that can be undone: {UNDO}" in out, out
+
 assert "spec.py check" in run("lane", "--work-mode", "IMPLEMENTATION", "--trigger", "BEHAVIORAL=x").stdout
 assert "spec.py" not in run("lane", "--work-mode", "IMPLEMENTATION").stdout
 run("lane", "--work-mode", "IMPLEMENTATION", "--trigger", "BEHAVIORAL", expect=2)  # a trigger needs evidence

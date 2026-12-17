@@ -942,6 +942,9 @@ Reviewer integrates its readiness.
 
 A `NOT READY` result blocks even if tests are green.
 
+When the routing plan does not require Detail Analyst, its absence is not a missing gate. Reviewer then checks by itself that
+the specification, the tests and the documentation agree with the code, and reports what does not as its own finding.
+
 # Boundary With Code Reviews
 
 Reviewer does not re-review implementation.

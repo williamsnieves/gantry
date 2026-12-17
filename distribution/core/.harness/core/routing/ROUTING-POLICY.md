@@ -128,11 +128,15 @@ Use `RISK-TRIGGER-MODEL.md`.
 
 May be `NOT_APPLICABLE` for pure early architecture/discovery work.
 
+`ALREADY_SATISFIED` outside the DESIGN lane when `check.py` ran every listed check on this version and all passed.
+
 #### Detail Analyst
 
 Normally `REQUIRED` before final Reviewer for meaningful implementation/release work.
 
 May be omitted for isolated early architecture work.
+
+Not required outside the DESIGN lane; Reviewer checks that specification, tests and documentation agree.
 
 #### Relevant Code Review
 
