@@ -300,7 +300,7 @@ PILLARS = (
 )
 # Rules the project learned from changes that went wrong: paths that add a risk trigger. See learn.py.
 LEARNED_FILE = "docs/learned.md"
-GENERATED_STATE = ("routing-plan.yaml", "gates.json", "mutation.json", "mutation-backup.json", "checks.json", "refactor.json")
+GENERATED_STATE = ("routing-plan.yaml", "gates.json", "mutation.json", "mutation-backup.json", "checks.json", "refactor.json", "review.json")
 QUALITY_CONFIG_NAMES = (
     ".eslintignore", ".prettierignore", "biome.json", "biome.jsonc", "ruff.toml", ".ruff.toml", ".flake8",
     "mypy.ini", ".pylintrc", "tox.ini", "pytest.ini", ".pre-commit-config.yaml", ".gitlab-ci.yml", "Jenkinsfile",
@@ -494,11 +494,20 @@ def is_harness_path(path: str) -> bool:
     return path.startswith((".harness/runtime/", RECEIPTS_DIR)) or (path.startswith(".harness/") and "/__pycache__/" in path)
 
 
+FORKS: dict[tuple[Path, str], str] = {}  # within one run the same commit starts at the same place; finding it takes five git calls
+
+
 def base_commit(root: Path) -> str | None:
     """Where the change starts: the fork point from the default branch, else HEAD."""
     head = (git(root, "rev-parse", "HEAD") or "").strip()
     if not head:
         return None
+    if (root, head) not in FORKS:
+        FORKS[root, head] = fork_point(root, head)
+    return FORKS[root, head]
+
+
+def fork_point(root: Path, head: str) -> str:
     for ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
         fork = (git(root, "merge-base", "HEAD", ref) or "").strip()
         if fork and fork != head:

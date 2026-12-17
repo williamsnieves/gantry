@@ -177,6 +177,18 @@ A specification can leave something out on purpose, such as a limit on how much 
 - The specification lists it under `## Accepted risks`. In the `SPEC` lane, where nothing else needs your approval, the final gate carries a condition until you run `spec.py approve <file> --lane SPEC`.
 - A reviewer sees one that is not listed. It is recorded with `route.py gate --risk`, and the final gate carries a condition until it is fixed or you accept it with `python3 .harness/bin/route.py accept --runtime <tool> --risk <id>`. Accepting edits no file, so no review is repeated. The final gate and the receipt then say a person accepted it.
 
+## Who runs the review
+
+On Claude Code, a program does: `python3 .harness/bin/review.py run`. The session that built the change calls it once and gets one answer; on the projects this harness was tried on, about a quarter of the cost was a model launching gates and writing down what they said.
+
+- **Order.** The project's checks first (and mutation testing when it is on), because they cost no tokens. Then the gates the router asks for, those of one stage at the same time, and the Final Pre-PR Gate at the end.
+- **Each gate is its own process.** It gets the diff, the specification and the checks' result, and it cannot edit files. After a fix it also gets its earlier report and what was edited since.
+- **It stops when somebody has to act:** a check fails, a gate does not pass, or a design waits for your approval. It never approves a design and never accepts a risk.
+- **No result is not a pass.** A gate that crashes, runs out of time or budget, or ends without a clear verdict is reported as `INCOMPLETE`, and so is a review during which the change was edited. Running it again launches only what is missing.
+- **Cost.** It prints what each gate cost and keeps it in the history of the change. It starts no more gates after `--max-usd` (10 by default), and stops one at `--max-usd-gate` (2 by default). On a subscription these sessions count against the same limits as yours.
+
+You can also run it yourself in a terminal; after the first time, `--runtime claude` is enough. With the other tools the agent runs the gates from its session, following the `harness-run` skill.
+
 ## Which model runs each gate
 
 The router gives every gate a tier, from the gate's job and the lane of the change:
@@ -548,6 +560,7 @@ python3 tests/test_scan.py            # security scan of added lines
 python3 tests/test_mutate.py          # mutation testing of added lines
 python3 tests/test_check.py           # the project's own checks, run once per version
 python3 tests/test_refactor.py        # refactoring with pinned tests
+python3 tests/test_review.py          # the program that runs the review, against a stand-in for Claude Code
 python3 tests/test_skill_lint.py      # skill linter, and the catalogue against its baseline
 python3 tests/test_release.py         # release gate and release record
 python3 tests/test_learn.py           # rules learned from incidents

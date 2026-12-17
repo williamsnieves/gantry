@@ -930,6 +930,7 @@ def cmd_doctor(args):
         ".harness/bin/mutate.py",
         ".harness/bin/check.py",
         ".harness/bin/refactor.py",
+        ".harness/bin/review.py",
         ".harness/bin/learn.py",
         ".harness/bin/githook.py",
         ".harness/core/pre-pr/FINAL-PRE-PR-GATE.md",
