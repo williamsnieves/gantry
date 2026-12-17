@@ -22,8 +22,10 @@ import fnmatch
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -285,7 +287,7 @@ def protection(path: str) -> tuple[str, str] | None:
     name = path.rsplit("/", 1)[-1]
     if path.startswith(HARNESS_PROTECTED) or path in HARNESS_PROTECTED_FILES:
         return "harness", "it is part of the harness that judges this work"
-    if path.startswith(".harness/runtime/") and name in GENERATED_STATE:
+    if path.startswith(".harness/runtime/") and (name in GENERATED_STATE or "/history/" in path):
         return "harness", "it is written only by .harness/bin/route.py"
     if path == LEARNED_FILE:
         return "quality-config", "it holds the rules this project learned, which decide how a change is routed"
@@ -869,6 +871,7 @@ def cmd_vocabulary(_: argparse.Namespace) -> int:
 def cmd_plan(args: argparse.Namespace) -> int:
     root = Path(args.project).resolve()
     plan = build_plan(args, root)
+    closed = None if args.out else open_change(root, args.runtime)
     out = Path(args.out) if args.out else root / ".harness/runtime" / args.runtime / "routing-plan.yaml"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(emit(plan)) + "\n", encoding="utf-8")
@@ -876,6 +879,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
         shown = out.relative_to(root)
     except ValueError:
         shown = out
+    if not args.out:
+        remember(root, args.runtime, {"event": "plan", "change_identity": plan["change_identity"]["value"], "lane": plan["lane"],
+                                      "gates": [e["agent"] for e in plan["agents"] if e["applicability"] == "REQUIRED"]})
+    if closed:
+        print(f"New change: the results and reports of the previous one were moved to {closed}")
     print(f"Routing plan written to {shown}")
     print(f"Change identity: {plan['change_identity']['type']} {plan['change_identity']['value']}")
     print(f"Lane: {plan['lane']}")
@@ -929,20 +937,107 @@ def state_dir(root: Path, runtime: str) -> Path:
     return root / ".harness/runtime" / runtime
 
 
-def load_gates(root: Path, runtime: str) -> dict:
+def load_state(root: Path, runtime: str) -> dict:
+    """gates.json: the latest result of each gate, and the change they belong to."""
     path = state_dir(root, runtime) / "gates.json"
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text(encoding="utf-8")).get("gates", {})
-    except (json.JSONDecodeError, AttributeError):
-        raise RouteError(f"{path} is not readable; it is written only by `route.py gate`") from None
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        state = None
+    if not isinstance(state, dict):
+        raise RouteError(f"{path} is not readable; it is written only by `route.py gate`")
+    return state
+
+
+def save_state(root: Path, runtime: str, state: dict) -> None:
+    path = state_dir(root, runtime) / "gates.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def load_gates(root: Path, runtime: str) -> dict:
+    return load_state(root, runtime).get("gates", {})
 
 
 def save_gates(root: Path, runtime: str, gates: dict) -> None:
-    path = state_dir(root, runtime) / "gates.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"gates": gates}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    save_state(root, runtime, {**load_state(root, runtime), "gates": gates})
+
+
+def same_change(root: Path, before: dict, now: dict) -> bool:
+    """Whether the work planned now is the change planned before, edited, or a different one.
+
+    Wrong in one direction costs a gate that has to run again; wrong in the
+    other lets a result about one change count for another.
+    """
+    if before.get("identity") == now["identity"]:
+        return True
+    if before.get("branch") == now["branch"]:
+        if before.get("base") == now["base"]:
+            return True
+        # The branch was rebased or took the base in. With nothing ahead of the base, or on the trunk, the work landed.
+        head = (git(root, "rev-parse", "HEAD") or "").strip()
+        return now["branch"] not in ("main", "master", "HEAD") and head != now["base"]
+    # Moving to a branch that contains the previous one takes the work along; a sibling branch is other work.
+    return before.get("base") == now["base"] and git(root, "merge-base", "--is-ancestor", str(before.get("branch")), "HEAD") is not None
+
+
+def open_change(root: Path, runtime: str) -> str | None:
+    """Say which change the recorded results belong to. When it is a new one, file the previous review and start empty.
+
+    Returns where the previous review went, or None when the same change goes on.
+    """
+    state, folder = load_state(root, runtime), state_dir(root, runtime)
+    now = {
+        "identity": change_identity(root)[0]["value"],
+        "base": base_commit(root),
+        "branch": (git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip(),
+    }
+    before, closed = state.get("change"), None
+    if before and not same_change(root, before, now):
+        target = folder / "history" / before["history"]
+        target.mkdir(parents=True, exist_ok=True)
+        for source in (folder / "gates.json", folder / "routing-plan.yaml", folder / "artifacts"):
+            if source.exists():
+                source.replace(free_path(target / source.name))
+        (folder / "artifacts").mkdir()
+        before, state, closed = None, {}, target.relative_to(root).as_posix()
+    if before:
+        now["history"] = before["history"]
+    else:
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", now["branch"]).strip("-.") or "change"
+        now["history"] = free_path(folder / "history" / f"{datetime.now():%Y%m%d-%H%M%S}-{name[:60]}").name
+    save_state(root, runtime, {"gates": {}, **state, "change": now})
+    return closed
+
+
+def free_path(path: Path) -> Path:
+    """The path itself, or the same name with a number when it is taken: history is never overwritten."""
+    candidate, number = path, 2
+    while candidate.exists():
+        candidate, number = path.with_name(f"{path.stem}-{number}{path.suffix}"), number + 1
+    return candidate
+
+
+def remember(root: Path, runtime: str, event: dict, report: Path | None = None) -> None:
+    """Add to the history of this change what just happened, with a copy of the report as it is now.
+
+    A gate that runs again overwrites its report and its result; what the first
+    run found is the evidence that the review caught something.
+    """
+    change = load_state(root, runtime).get("change")
+    if not change:
+        return
+    folder = state_dir(root, runtime) / "history" / change["history"]
+    folder.mkdir(parents=True, exist_ok=True)
+    if report:
+        number = len(list(folder.glob("[0-9]*.md"))) + 1
+        copy = free_path(folder / f"{number:02}-{event['agent']}-{event['decision']}.md")
+        shutil.copyfile(report, copy)
+        event = {**event, "report": copy.name}
+    with (folder / "log.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"at": datetime.now().astimezone().isoformat(timespec="seconds"), **event}) + "\n")
 
 
 def next_step(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
@@ -1029,6 +1124,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
         previous.setdefault("carried_forward", []).append({"from": previous["change_identity"], "reason": args.carry_forward})
         previous["change_identity"] = identity["value"]
         save_gates(root, args.runtime, gates)
+        remember(root, args.runtime, {"event": "carry-forward", "agent": args.agent, "decision": previous["decision"],
+                                      "change_identity": identity["value"], "reason": args.carry_forward})
         print(f"{args.agent}: {previous['decision']} carried forward to {identity['value']}")
         print(describe_next(root, args.runtime))
         return 0
@@ -1067,6 +1164,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
     if reported:
         gates[args.agent]["reported_triggers"] = reported
     save_gates(root, args.runtime, gates)
+    remember(root, args.runtime, {"event": "gate", "agent": args.agent, "decision": args.decision, "change_identity": identity["value"],
+                                  "conditions": conditions, "reported_triggers": reported}, report)
     print(f"{args.agent}: {args.decision} recorded for {identity['value']}")
     print(describe_next(root, args.runtime))
     return 0
@@ -1114,7 +1213,6 @@ def readiness(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
             if not report.is_file() or hashlib.sha256(report.read_bytes()).hexdigest()[:16] != result["report_sha256"]:
                 missing.append(f"{agent}: report {result['report']} is missing or was changed after the result was recorded")
             conditions += [f"{agent}: {condition}" for condition in result["conditions"]]
-            conditions += [f"{agent}: carried forward ({c['reason']})" for c in result.get("carried_forward", [])]
     judged = sorted(p for p in paths if (protection(p) or ("", ""))[0] == "quality-config")
     if judged:
         conditions.append("the change edits the checks that judge it; a person must review: " + ", ".join(judged))
@@ -1141,6 +1239,20 @@ def readiness(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
     if blockers or missing:
         return "PRE_PR_BLOCKED", blockers + missing, conditions
     return ("PRE_PR_PASS_WITH_CONDITIONS" if conditions else "PRE_PR_PASS"), [], conditions
+
+
+def carried(root: Path, runtime: str) -> list[str]:
+    """One note per required gate whose passing result was kept after an edit. Information, not something left to resolve."""
+    plan = parse((state_dir(root, runtime) / "routing-plan.yaml").read_text(encoding="utf-8"))
+    gates = load_gates(root, runtime)
+    notes = []
+    for entry in plan["agents"]:
+        kept = gates.get(entry["agent"], {}).get("carried_forward") if entry["applicability"] == "REQUIRED" else None
+        if kept:
+            reasons = "; ".join(dict.fromkeys(c["reason"] for c in kept))
+            notes.append(f"{entry['agent']} judged an earlier version and was not run again after {len(kept)} "
+                         f"edit{'s' if len(kept) > 1 else ''}: {reasons}")
+    return notes
 
 
 def pillars(root: Path, runtime: str) -> list[str]:
@@ -1203,6 +1315,7 @@ def write_receipt(root: Path, runtime: str, status: str, conditions: list[str]) 
         "gates": {e["agent"]: gates[e["agent"]]["decision"] for e in plan["agents"]
                   if e["applicability"] == "REQUIRED" and e["agent"] in gates},
         "pillars": pillars(root, runtime),
+        "notes": carried(root, runtime),
     }
     (root / target).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     return target
@@ -1248,6 +1361,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(f"  pillar: {line}")
     for condition in receipt.get("conditions") or []:
         print(f"  condition: {condition}")
+    for note in receipt.get("notes") or []:
+        print(f"  note: {note}")
     return 0
 
 
@@ -1329,6 +1444,8 @@ def cmd_ready(args: argparse.Namespace) -> int:
     if status != "PRE_PR_BLOCKED":
         for line in pillars(root, args.runtime):
             print(f"  pillar: {line}")
+        for note in carried(root, args.runtime):
+            print(f"  note: {note}")
         print(f"  next: before the change is merged or deployed, run `python3 .harness/bin/release.py check --runtime {args.runtime}`")
         written = write_receipt(root, args.runtime, status, conditions) if receipts_enabled(root) else None
         if written:

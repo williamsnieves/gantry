@@ -214,13 +214,13 @@ With receipts on, a passing `route.py ready` writes `.harness/receipts/<digest>.
 - run: python3 .harness/bin/route.py verify --base origin/${{ github.base_ref }}
 ```
 
-`verify` computes the digest of the pull request's content and fails when there is no receipt for it, or when the receipt does not record a pass. One edit after the review, committed or not, is a different digest. It prints the conditions the review left, so they are in the CI log.
+`verify` computes the digest of the pull request's content and fails when there is no receipt for it, or when the receipt does not record a pass. One edit after the review, committed or not, is a different digest. It prints the conditions the review left, so they are in the CI log. It also prints a `note:` for each gate whose result was kept after an edit, with the reason given; that is information, not a condition.
 
 What a receipt proves is that the router reached a pass for exactly this content. It does not prove who ran the gates: where no hook protects the file, it can be written by hand like any other, and a person reading the pull request sees it in the diff. Each merged change leaves one small file; delete old ones whenever you like.
 
 ## What goes into git
 
-Commit the installation: `.harness/`, `.agents/skills/`, the runtime folders and `AGENTS.md`, so everyone on the project works with the same harness, and `.harness/receipts/` when you keep review receipts. `.harness/runtime/` is the exception and the installation ignores it by itself: it holds the routing plan, the gate reports and the approvals of the change in progress, which are local to a working copy. What a reviewer needs from them goes in the pull request, where `harness-ship` puts the conditions.
+Commit the installation: `.harness/`, `.agents/skills/`, the runtime folders and `AGENTS.md`, so everyone on the project works with the same harness, and `.harness/receipts/` when you keep review receipts. `.harness/runtime/` is the exception and the installation ignores it by itself: it holds the routing plan, the gate reports and the approvals of the change in progress, which are local to a working copy. Its `history/` keeps every report and result that was recorded, one folder per change, so a gate that runs again does not erase what it found the first time, and the results of one change never count for the next: `route.py plan` files them when it sees that the work is on another branch or that the previous change landed. What a reviewer needs from them goes in the pull request, where `harness-ship` puts the conditions.
 
 ## Refactoring: changing the structure, keeping the behaviour
 
