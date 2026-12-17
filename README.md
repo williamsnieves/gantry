@@ -97,11 +97,11 @@ gantry inspect --project ~/code/my-app          # print it
 gantry inspect --project ~/code/my-app --write  # refresh the saved file after changing tooling
 ```
 
-The Validator starts from those commands instead of rediscovering them on every run. Agents cannot edit the file: the commands that judge a change are not chosen by the agent being judged. Correct it by hand when detection is wrong; a reinstall keeps your version and `inspect --write` replaces it. A command is listed only when the project declares it (a script, a dependency, a build file); anything else is reported as not detected. A format command is listed only when it checks without rewriting files (`format:check`, `black --check`, `cargo fmt --check`).
+The Validator starts from those commands instead of rediscovering them on every run. Agents cannot edit the file: the commands that judge a change are not chosen by the agent being judged. Correct it by hand when detection is wrong; a reinstall keeps your version and `inspect --write` replaces it. A command is listed only when the project declares it (a script, a dependency, a build file); anything else is reported as not detected. A type checker is not asked for when every language is checked by its compiler (Go, Rust, Java, Kotlin, C#, Swift). A format command is listed only when it checks without rewriting files (`format:check`, `black --check`, `cargo fmt --check`).
 
 | Read from | Commands detected |
 |---|---|
-| `package.json` (npm, pnpm, yarn, bun) | scripts for test, lint, typecheck, build, format check |
+| `package.json` (npm, pnpm, yarn, bun) | scripts for test, lint, typecheck, build, format check; in a workspace, also those only its packages declare |
 | `pyproject.toml`, `requirements*.txt` | pytest, ruff, black, mypy, pyright |
 | `composer.json` | scripts; `php artisan test`, Pest, PHPUnit, PHPStan, Psalm, PHP_CodeSniffer, Pint, PHP-CS-Fixer |
 | `Gemfile` | RSpec or `bin/rails test`, RuboCop or Standard, Sorbet |
