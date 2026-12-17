@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def review(expect):
         run("route.py", "plan", "--runtime", "claude", "--work-mode", "IMPLEMENTATION", "--scope", "BACKEND", cwd=project)
-        for agent in ("validator", "backend-code-review", "detail-analyst", "reviewer"):
+        for agent in ("validator", "backend-code-review", "reviewer"):
             (reports / f"{agent}-report.md").write_text(f"# {agent}\n")
             run("route.py", "gate", "--runtime", "claude", "--agent", agent, "--decision", "PASS",
                 "--report", f".harness/runtime/claude/artifacts/{agent}-report.md", cwd=project)
@@ -113,8 +113,12 @@ with tempfile.TemporaryDirectory() as tmp:
     out = run("check.py", cwd=project)
     assert out.splitlines()[-1] == "CHECKS: PASS (passed: lint, test, build)", out
     assert run("check.py", "status", cwd=project) == out
+    # Every check passed on this version, so nobody has to be asked to read that: the Validator is not required.
+    planned = lambda *extra: run("route.py", "plan", "--runtime", "claude", "--work-mode", "IMPLEMENTATION", "--scope", "BACKEND", *extra, cwd=project)
+    assert "ALREADY_SATISFIED validator" in planned() and "next: run backend-code-review" in planned()
+    assert "REQUIRED        validator" in planned("--trigger", "DATA_INTEGRITY=x")  # it stays on a change that is hard to undo
     out = review("PRE_PR_PASS")
-    assert "pillar: quality: validator PASS, backend-code-review PASS, detail-analyst PASS, reviewer PASS, checks run by check.py: lint, test, build passed" in out, out
+    assert "pillar: quality: backend-code-review PASS, reviewer PASS, checks run by check.py: lint, test, build passed" in out, out
     saved = json.loads((project / ".harness/runtime/checks.json").read_text())
 
     # The Validator's rejection is what a check says. With every listed check passing on this version it is refused,

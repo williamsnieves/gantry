@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scan  # noqa: E402
 
-PLAN_VERSION = "2.0.0"
+PLAN_VERSION = "2.1.0"
 CONTRACT_VERSION = "1.0.0"
 
 RUNTIMES = ("claude", "codex", "cursor", "opencode", "omp")
@@ -139,7 +139,8 @@ TRIGGERS = {
 }
 LAYERS = ("backend", "frontend")
 
-# How much is settled before building. The lane follows the triggers, not the size of the work.
+# How much is settled before building, and how much review follows. The lane follows the risk, not the size of the work:
+# what decides between SPEC and DESIGN is whether the change can be taken back once it is in use.
 LANES = {
     "NONE": "Nothing is being built.",
     "DIRECT": "Build it, then review it. No specification is needed.",
@@ -147,6 +148,28 @@ LANES = {
     "DESIGN": "Write the specification with its design, and have the user approve it before building.",
 }
 DESIGN_TRIGGERS = ("ARCHITECTURE", "SECURITY", "DATA_INTEGRITY", "MIGRATION", "COMPATIBILITY")
+# What reverting the commit does not undo. `--undo` is for a change where none of these is true.
+HARD_TO_UNDO = (
+    "it changes who may do what, how someone proves who they are, or a control that protects the system",
+    "it deletes, rewrites or converts data that already exists",
+    "once it is used, the previous version would misread or lose what the new one wrote",
+    "it removes or changes something that callers outside this repository already use; adding to it is not this",
+    "it does something outside the system that cannot be called back: moves money, sends messages, publishes data",
+    "it settles what later work is built on: the framework, the database, a service boundary, the way tenants are separated",
+)
+MIN_UNDO_WORDS = 5
+# Statements in a migration that destroy or rewrite what is stored, in SQL and in the common migration libraries.
+DESTRUCTIVE = re.compile(
+    r"\bDROP\s+(?:TABLE|COLUMN|SCHEMA|DATABASE)\b|\bTRUNCATE\b|\bDELETE\s+FROM\b|\bUPDATE\s+(?!SET\b)[\w.\"`\[\]]+\s+SET\b"
+    r"|\bRENAME\s+(?:TO|COLUMN)\b|\bALTER\s+COLUMN\s+\S+\s+(?:SET\s+DATA\s+)?TYPE\b"
+    r"|\b(?:drop_table|drop_column|rename_table|remove_column|rename_column|change_column|dropTable|dropColumn|removeColumn"
+    r"|renameTable|renameColumn|RemoveField|DeleteModel|RenameField|RenameModel|AlterField)\b", re.I)
+# Where a migration file starts to say how it is undone: that half is supposed to drop things.
+UNDO_HALF = re.compile(r"^\s*(?:def\s+(?:downgrade|down)\b|(?:export\s+)?(?:async\s+)?function\s+down\b|exports\.down\b"
+                       r"|(?:public\s+)?async\s+down\b|export\s+const\s+down\b|--\s*(?:\+goose\s+down|migrate:down|\+migrate\s+down))", re.I | re.M)
+UNDO_FILE = re.compile(r"(^|/)(undo|down|rollback|revert)s?/|[._-](undo|down|rollback)\.\w+$", re.I)
+ACCESS_CODE = re.compile(r"(^|/)(auth|authn|authz|authentication|authorization|permissions?|rbac|acl|oauth)(/|\.\w+$)", re.I)
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|[._-](test|spec)\.\w+$", re.I)
 NOT_BUILDING = ("DISCOVERY", "REVIEW_ONLY")
 # How capable a model each gate needs. The tier follows the gate's job and the lane, so it follows the risk:
 # nothing is saved on a change in the DESIGN lane or on the gates that judge security, architecture and the whole.
@@ -198,6 +221,9 @@ GUARDRAILS = (
      "the final gate rejects a routing plan or a report that was changed by hand", "the edit is denied"),
     ("specify", "how much is settled before building follows the risk, not the size",
      "`route.py lane`; `route.py plan` computes the lane again from the change itself", ""),
+    ("specify", "a risky change is treated as hard to undo unless someone says in writing how it is undone",
+     "`--undo` is recorded in the plan and printed by the final gate; it is not accepted when a migration in the change drops or "
+     "rewrites stored data, or a SECURITY change touches the code that decides who may do what", ""),
     ("specify", "a specification has its criteria, and each criterion is delivered by a slice",
      "`spec.py check`", ""),
     ("specify", "a design is approved by a person",
@@ -661,19 +687,77 @@ def parse_trigger(raw: str) -> dict:
     return trigger
 
 
-def lane(work_mode: str, triggers: list[dict]) -> tuple[str, str]:
-    """Return (lane, why). Decided before any code exists, from the same vocabulary as the routing plan."""
+def lane(work_mode: str, triggers: list[dict], undo: str = "", hard: list[str] | tuple = ()) -> tuple[str, str]:
+    """Return (lane, why). Decided before any code exists, from the same vocabulary as the routing plan.
+
+    `undo` is how the change would be taken back, in the words of whoever builds it; without it a risky change is
+    taken to be hard to undo. `hard` is what the change itself shows, and no statement outweighs it.
+    """
     dimensions = [trigger["dimension"] for trigger in triggers]
     if work_mode in NOT_BUILDING:
         return "NONE", f"{work_mode} work changes nothing"
-    design = [d for d in dimensions if d in DESIGN_TRIGGERS]
+    design = ", ".join(dict.fromkeys(d for d in dimensions if d in DESIGN_TRIGGERS))
     if work_mode in ("MIGRATION", "ARCHITECTURE_ONLY"):
         return "DESIGN", f"{work_mode} work"
+    if hard:
+        return "DESIGN", "reverting the commit does not undo it: " + "; ".join(hard)
+    if design and not undo:
+        return "DESIGN", f"trigger {design}, and nothing says how the change is undone"
     if design:
-        return "DESIGN", "trigger " + ", ".join(dict.fromkeys(design)) + ": a wrong choice here is expensive to undo"
+        return "SPEC", f"trigger {design}, and it can be undone: {undo}"
     if dimensions:
         return "SPEC", "trigger " + ", ".join(dict.fromkeys(dimensions)) + ": the accepted behavior has to be written down to be tested"
     return "DIRECT", "no risk trigger: behavior, data and interfaces stay as they are"
+
+
+def parse_undo(raw: str | None) -> str:
+    undo = " ".join((raw or "").split())
+    if raw is not None and len(undo.split()) < MIN_UNDO_WORDS:
+        raise RouteError('--undo says how the change is taken back once it is in use, and what happens to the data written meanwhile: '
+                         '--undo "revert the commit; the new column stays and nothing reads it"')
+    return undo
+
+
+def irreversible(root: Path, paths: list[str], triggers: list[dict]) -> list[str]:
+    """What the changed files show that a revert would not undo."""
+    found = []
+    for path in paths:
+        if not any(matches(path) for dimension, _, matches in PATH_SIGNALS if dimension == "MIGRATION"):
+            continue
+        if UNDO_FILE.search(path) or TEST_PATH.search(path) or not (root / path).is_file():
+            continue
+        text = (root / path).read_text(encoding="utf-8", errors="replace")
+        half = UNDO_HALF.search(text)
+        text = re.sub(r"/\*.*?\*/", " ", text[:half.start()] if half else text, flags=re.S)
+        text = re.sub(r"(--|#|//).*", " ", text)
+        statements = list(dict.fromkeys(" ".join(m.group(0).split()) for m in DESTRUCTIVE.finditer(text)))
+        if statements:
+            found.append(f"{path} changes or removes stored data ({', '.join(statements[:3])})")
+    if any(t["dimension"] == "SECURITY" for t in triggers):
+        access = [p for p in paths if ACCESS_CODE.search(p) and not TEST_PATH.search(p) and not p.endswith((".md", ".txt"))]
+        if access:
+            found.append("the code that decides who may do what changes (" + ", ".join(access[:3]) + ")")
+    return found
+
+
+def required_gates(work_mode: str, scopes: list[str], triggers: list[dict], lane_name: str, checks_passed: bool) -> dict[str, tuple[str, str, str]]:
+    """The routing rules, and then less of them for a change that can be taken back.
+
+    Outside the DESIGN lane every gate that judges the code or a declared risk still runs. What goes is the
+    second look at what something else already answers for.
+    """
+    out = route(work_mode, scopes, triggers)
+    if lane_name in ("DESIGN", "NONE"):
+        return out
+    if out["validator"][0] == "REQUIRED" and checks_passed:
+        out["validator"] = ("ALREADY_SATISFIED", "check.py ran every check the project lists on this version, and all pass.", "CHECKS")
+    if out["detail-analyst"][0] == "REQUIRED":
+        out["detail-analyst"] = ("NOT_TRIGGERED", f"{lane_name} lane: Reviewer checks that specification, tests and documentation agree.", "")
+    without = route(work_mode, scopes, [t for t in triggers if t["dimension"] != "MIGRATION"])
+    for agent in ("backend-architecture-review", "infrastructure"):
+        if out[agent][0] == "REQUIRED" and without[agent][0] != "REQUIRED":
+            out[agent] = ("NOT_TRIGGERED", "The migration can be undone; code review and QA judge it, the release gate asks for its rollout.", "")
+    return out
 
 
 def tier(agent: str, lane_name: str) -> str:
@@ -731,10 +815,17 @@ def cmd_lane(args: argparse.Namespace) -> int:
     if work_mode not in WORK_MODES:
         raise RouteError(f"unknown work mode {work_mode!r}. Known: {', '.join(WORK_MODES)}")
     triggers = [parse_trigger(raw) for raw in args.trigger or []]
-    name, why = lane(work_mode, triggers)
+    undo = parse_undo(args.undo)
+    name, why = lane(work_mode, triggers, undo)
     print(f"lane: {name}")
     print(f"why: {why}")
     print(f"next: {LANES[name]}")
+    if name == "DESIGN" and not undo and work_mode not in ("MIGRATION", "ARCHITECTURE_ONLY"):
+        print("undo: if none of these is true of the change, run this again with --undo \"<how it is taken back once it is in use>\":")
+        for text in HARD_TO_UNDO:
+            print(f"  - {text}")
+    if undo and name == "SPEC":
+        print("undo: pass the same --undo to `route.py plan`; the changed files are checked against it, and the reviewers judge it")
     if name in ("SPEC", "DESIGN"):
         rollout = " --rollout" if needs_rollout(work_mode, triggers) else ""
         print(f"spec: write docs/specs/<short-name>.md, then run `python3 .harness/bin/spec.py check docs/specs/<short-name>.md --lane {name}{rollout}`")
@@ -784,8 +875,10 @@ def build_plan(args: argparse.Namespace, root: Path) -> dict:
     if unused:
         raise RouteError(f"--dismiss given for {', '.join(unused)}, but nothing in the changed files signals it")
 
-    decisions = route(work_mode, scopes, triggers)
-    lane_name = lane(work_mode, triggers)[0]
+    undo, hard = parse_undo(args.undo), irreversible(root, paths, triggers)
+    lane_name = lane(work_mode, triggers, undo, hard)[0]
+    checks_passed = every_check_passes(root, identity)
+    decisions = required_gates(work_mode, scopes, triggers, lane_name, checks_passed)
     states = {agent: decisions[agent][0] for agent in AGENTS}
     deps = dependencies(states)
     plan = {
@@ -797,6 +890,9 @@ def build_plan(args: argparse.Namespace, root: Path) -> dict:
         "scopes": scopes,
         "risk_triggers": triggers,
         "lane": lane_name,
+        "undo": undo,
+        "hard_to_undo": hard,
+        "checks_passed": checks_passed,
         "dismissed_signals": dismissed,
         "accepted_behavior_sources": list(args.behavior_source or []),
         "existing_gate_results": [],
@@ -834,14 +930,16 @@ def validate(plan: dict) -> list[str]:
     for trigger in triggers:
         if not isinstance(trigger, dict) or trigger.get("dimension") not in TRIGGERS or not trigger.get("evidence"):
             problems.append(f"malformed risk trigger: {trigger!r}")
-    if not problems and plan.get("lane") != lane(plan["work_mode"], triggers)[0]:
-        problems.append(f"lane is {plan.get('lane')!r} but the work mode and triggers give {lane(plan['work_mode'], triggers)[0]}")
+    if not problems:
+        expected_lane = lane(plan["work_mode"], triggers, plan.get("undo") or "", plan.get("hard_to_undo") or [])[0]
+        if plan.get("lane") != expected_lane:
+            problems.append(f"lane is {plan.get('lane')!r} but the work mode and triggers give {expected_lane}")
     agents = plan.get("agents") or []
     listed = [entry.get("agent") for entry in agents if isinstance(entry, dict)]
     if listed != list(AGENTS):
         problems.append("agents must list every harness agent exactly once, in order")
     elif not problems:
-        expected = route(plan["work_mode"], plan["scopes"], triggers)
+        expected = required_gates(plan["work_mode"], plan["scopes"], triggers, plan["lane"], bool(plan.get("checks_passed")))
         for entry in agents:
             if entry.get("model_tier") != tier(entry["agent"], plan.get("lane", "")):
                 problems.append(f"{entry['agent']} has model tier {entry.get('model_tier')!r} but the lane gives "
@@ -863,6 +961,9 @@ def cmd_vocabulary(_: argparse.Namespace) -> int:
     print("\nRISK TRIGGERS (declare each one the change causes, with evidence from the change)")
     for name, (signals, activates) in TRIGGERS.items():
         print(f"  {name}: {signals}. Activates {activates}.")
+    print("\nHARD TO UNDO (a risky change is, unless --undo says how it is taken back; do not use --undo when any of these is true)")
+    for text in HARD_TO_UNDO:
+        print(f"  - {text}")
     print("\nChange size is not a trigger. A one-line change to an authorization check is a SECURITY trigger.")
     print("Qualify ARCHITECTURE with a layer when only one is affected: --trigger \"ARCHITECTURE@backend=...\"")
     return 0
@@ -886,7 +987,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         print(f"New change: the results and reports of the previous one were moved to {closed}")
     print(f"Routing plan written to {shown}")
     print(f"Change identity: {plan['change_identity']['type']} {plan['change_identity']['value']}")
-    print(f"Lane: {plan['lane']}")
+    print(f"Lane: {plan['lane']} ({lane(plan['work_mode'], plan['risk_triggers'], plan['undo'], plan['hard_to_undo'])[1]})")
     scanned = scan_change(root, change_identity(root)[1])
     for kind, label in (("secret", "Secret in the change, the final gate will block"), ("suspect", "Possible credential")):
         if scanned[kind]:
@@ -1241,18 +1342,21 @@ def readiness(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
     return ("PRE_PR_PASS_WITH_CONDITIONS" if conditions else "PRE_PR_PASS"), [], conditions
 
 
-def carried(root: Path, runtime: str) -> list[str]:
-    """One note per required gate whose passing result was kept after an edit. Information, not something left to resolve."""
+def notes(root: Path, runtime: str) -> list[str]:
+    """What a person reading the result should know and has nothing to resolve: how the change is undone, when that
+    is what made its review lighter, and which gates kept a passing result after an edit."""
     plan = parse((state_dir(root, runtime) / "routing-plan.yaml").read_text(encoding="utf-8"))
     gates = load_gates(root, runtime)
-    notes = []
+    lines = []
+    if plan.get("undo") and plan["lane"] == "SPEC" and any(t["dimension"] in DESIGN_TRIGGERS for t in plan["risk_triggers"]):
+        lines.append(f"reviewed as a change that can be undone: {plan['undo']}")
     for entry in plan["agents"]:
         kept = gates.get(entry["agent"], {}).get("carried_forward") if entry["applicability"] == "REQUIRED" else None
         if kept:
             reasons = "; ".join(dict.fromkeys(c["reason"] for c in kept))
-            notes.append(f"{entry['agent']} judged an earlier version and was not run again after {len(kept)} "
+            lines.append(f"{entry['agent']} judged an earlier version and was not run again after {len(kept)} "
                          f"edit{'s' if len(kept) > 1 else ''}: {reasons}")
-    return notes
+    return lines
 
 
 def pillars(root: Path, runtime: str) -> list[str]:
@@ -1315,7 +1419,7 @@ def write_receipt(root: Path, runtime: str, status: str, conditions: list[str]) 
         "gates": {e["agent"]: gates[e["agent"]]["decision"] for e in plan["agents"]
                   if e["applicability"] == "REQUIRED" and e["agent"] in gates},
         "pillars": pillars(root, runtime),
-        "notes": carried(root, runtime),
+        "notes": notes(root, runtime),
     }
     (root / target).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     return target
@@ -1444,7 +1548,7 @@ def cmd_ready(args: argparse.Namespace) -> int:
     if status != "PRE_PR_BLOCKED":
         for line in pillars(root, args.runtime):
             print(f"  pillar: {line}")
-        for note in carried(root, args.runtime):
+        for note in notes(root, args.runtime):
             print(f"  note: {note}")
         print(f"  next: before the change is merged or deployed, run `python3 .harness/bin/release.py check --runtime {args.runtime}`")
         written = write_receipt(root, args.runtime, status, conditions) if receipts_enabled(root) else None
@@ -1499,6 +1603,7 @@ def main(argv: list[str] | None = None) -> int:
     plan.add_argument("--scope", action="append", help="repeatable")
     plan.add_argument("--trigger", action="append", help='repeatable: "DIMENSION=evidence" or "DIMENSION@layer=evidence"')
     plan.add_argument("--dismiss", action="append", help='repeatable: "DIMENSION=reason" to drop a signal detected from the changed files')
+    plan.add_argument("--undo", help="how the change is taken back once it is in use; only when nothing under HARD TO UNDO in `vocabulary` is true")
     plan.add_argument("--behavior-source", action="append", help="repeatable: file that defines the accepted behavior")
     plan.add_argument("--note", action="append")
     plan.add_argument("--project", default=".")
@@ -1510,6 +1615,7 @@ def main(argv: list[str] | None = None) -> int:
     before = sub.add_parser("lane", help="Before building: how much has to be settled first")
     before.add_argument("--work-mode", required=True)
     before.add_argument("--trigger", action="append", help='repeatable: "DIMENSION=what in the request causes it"')
+    before.add_argument("--undo", help="how the change is taken back once it is in use; only when nothing under HARD TO UNDO in `vocabulary` is true")
     before.set_defaults(func=cmd_lane)
 
     check = sub.add_parser("check", help="Validate a routing plan")

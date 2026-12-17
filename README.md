@@ -153,9 +153,18 @@ Give your agent the request through the `harness-start` skill. The agent builds;
 |---|---|---|
 | `DIRECT` | No risk trigger: behavior, data and interfaces stay as they are | Nothing |
 | `SPEC` | The accepted behavior changes | Acceptance criteria and slices in `docs/specs/<name>.md` |
-| `DESIGN` | Architecture, security, data integrity, migration or compatibility is involved | The same, plus a design, and your approval |
+| `SPEC` | Architecture, security, data integrity, migration or compatibility is involved, and the change can be undone | The same, and one sentence saying how it is undone (`--undo`) |
+| `DESIGN` | One of those is involved, and reverting the commit would not undo it, or nobody says how it is undone | The same, plus a design, and your approval |
 
 The lane comes from `python3 .harness/bin/route.py lane`, from the same risk triggers that later choose the reviewers; the size of the change is not an input. `python3 .harness/bin/spec.py check` verifies that a specification has its sections, that every acceptance criterion has an id and is delivered by a slice, and that a `DESIGN` change has its design. The agent then builds slice by slice, test first, and `harness-run` reviews the result against the specification.
+
+What separates `SPEC` from `DESIGN` is whether the change can be taken back. `route.py vocabulary` lists what makes a change hard to undo: it changes who may do what, it rewrites existing data, the previous version would misread what the new one wrote, it breaks outside callers, it acts outside the system, or later work is built on it. The agent judges that and writes the `--undo` sentence, which the final gate prints for you. Two things it cannot argue with: a migration in the change that drops or rewrites stored data, and a `SECURITY` change to files under names such as `auth` or `permissions`. Either one puts the change in `DESIGN`.
+
+The lane also decides how much review follows. In `DESIGN` every routed gate runs. In the other lanes the code reviews, QA, Reviewer and the gate of every declared risk still run; three second looks do not:
+
+- Validator, when `check.py` ran every check the project lists on that version and all of them passed.
+- Detail Analyst; Reviewer checks that the specification, the tests and the documentation agree.
+- Backend Architecture Review and Infrastructure, when the only reason for them is a migration that can be undone.
 
 The routing plan records the lane. When a `SPEC` or `DESIGN` change reaches the Final Pre-PR Gate without an existing file passed as `--behavior-source`, the gate still passes but carries a condition saying the accepted behavior was not written down, so a person sees it in the pull request.
 
@@ -392,6 +401,8 @@ ANY
 SPECIFY
   how much is settled before building follows the risk, not the size
     every runtime: `route.py lane`; `route.py plan` computes the lane again from the change itself
+  a risky change is treated as hard to undo unless someone says in writing how it is undone
+    every runtime: `--undo` is recorded in the plan and printed by the final gate; it is not accepted when a migration in the change drops or rewrites stored data, or a SECURITY change touches the code that decides who may do what
   a specification has its criteria, and each criterion is delivered by a slice
     every runtime: `spec.py check`
   a design is approved by a person
