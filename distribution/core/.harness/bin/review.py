@@ -48,7 +48,7 @@ STATE_FILE = "review.json"
 LOCK_FILE = "review.lock"
 MAX_DIFF = 200_000     # characters of diff given to a gate; past that it gets the list of files and reads them itself
 MAX_TEXT = 40_000      # characters of one specification or report
-LISTS = ("conditions", "findings", "risks")
+LISTS = ("conditions", "findings", "risks", "same_risk")
 MAPS = ("triggers", "hard_to_undo")
 VERDICT = re.compile(r"```json\s*\n(\{.*\})\s*\n```\Z", re.S)
 CHECK_COMMANDS = ("Bash(python3 .harness/bin/check.py)", "Bash(python3 .harness/bin/check.py status)")
@@ -63,7 +63,8 @@ asks for, kept proportionate to what you found, and end it with one JSON block a
 ```
 
 - `decision`: `PASS`, `PASS_WITH_CONDITIONS`, `CHANGES_REQUIRED` or `BLOCKED`: your contract's own decision, not weakened.
-- `conditions`: what has to be settled later, one sentence each. Required with `PASS_WITH_CONDITIONS`, empty with `PASS`.
+- `conditions`: what has to be settled later, one sentence each; empty with `PASS`. Each is put to a person, so leave out what
+  they are asked anyway: the approval of the specification, a risk you list under `risks`, and what another gate already asks.
 - `findings`: what the builder should fix, the ones that block first, each one sentence with its file and line.
 - `risks`: what can go wrong because the specification leaves something out, when that is not a defect: what is left out and
   what can happen. A person has to accept each one. Leave out what a specification marked as approved already says.
@@ -145,6 +146,14 @@ def block(title: str, body: str) -> str:
     return f"<{title}>\n{body.strip()}\n</{title}>\n"
 
 
+REVIEWER_RISKS = """The gates recorded these risks, and a person has to accept each one:
+%s
+Often several are one risk in other words. Group those in `same_risk`, a list in your JSON block with one string per group, such as
+`"same_risk": ["security-1,qa-1"]`, the clearest first; the person is then asked once. Two risks are the same only when accepting or
+fixing one settles the other. Put in `risks` only one that none of them reported.
+"""
+
+
 def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earlier: str | None) -> str:
     """Everything the lead used to look up and pass on, in one message."""
     gates = route.load_gates(root, runtime)
@@ -171,7 +180,7 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
         if (root / source).is_file():
             if route.git(root, "cat-file", "-e", f"{base}:{source}") is None:
                 included.append(source)  # new in this change: whole above, so not again in the diff
-            state = "approved by a person as it is now" if route.approved(root, source) else "not approved by a person"
+            state = "approved by a person as it is now" if route.approved(root, source) else "not approved by a person" + (", which this lane does not need" if plan["lane"] != "DESIGN" else "")
             parts.append(block("specification", f"{source} ({state})\n\n{clipped(root / source)}"))
     parts.append(block("change", difference(root, base, tree, included) or "(no difference against the base)"))
     if agent in ("detail-analyst", "reviewer"):
@@ -189,6 +198,9 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
         parts.append(block("edited-since-that-report", since or "(nothing in the files; the plan changed)"))
         parts.append("You judged an earlier version. Check that what you asked for is done and judge what was edited since; "
                      "keep what still holds without proving it again. Your report has to stand on its own.\n")
+    risks = [f"- {key}: {text}" for key, (by, text) in route.reported_risks(root, runtime).items() if by != "reviewer"]
+    if agent == "reviewer" and risks:
+        parts.append(REVIEWER_RISKS % "\n".join(risks))
     if agent == "reviewer" and not any(e["agent"] == "detail-analyst" and e["applicability"] == "REQUIRED" for e in plan["agents"]):
         parts.append("The plan does not require Detail Analyst: check as well that the specification, the tests and the documentation agree with the code.\n")
     parts.append(ANSWER % {"dimensions": ", ".join(route.TRIGGERS),
@@ -196,8 +208,11 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
     return "\n".join(parts)
 
 
-def verdict_of(text: str) -> tuple[dict, str]:
-    """(verdict, report) from a gate's last message. Anything unclear is an error, never a pass."""
+def verdict_of(text: str, already_asked: bool = False) -> tuple[dict, str]:
+    """(verdict, report) from a gate's last message. Anything unclear is an error, never a pass.
+
+    `already_asked`: other gates recorded conditions or risks, which the one that reads their reports does not repeat.
+    """
     text = text.strip()
     start = text.rfind("```json")
     match = VERDICT.match(text, start) if start >= 0 else None
@@ -214,7 +229,7 @@ def verdict_of(text: str) -> tuple[dict, str]:
         items = raw.get(name) or []
         if not isinstance(items, list):
             raise ReviewError(f"`{name}` in its verdict is not a list")
-        verdict[name] = [" ".join(str(item).split()) for item in items if str(item).strip()]
+        verdict[name] = [" ".join((",".join(map(str, item)) if isinstance(item, list) else str(item)).split()) for item in items if str(item).strip()]
     for name in MAPS:
         items = raw.get(name) or {}
         if not isinstance(items, dict):
@@ -228,7 +243,9 @@ def verdict_of(text: str) -> tuple[dict, str]:
     if verdict["decision"] == "PASS" and verdict["conditions"]:
         verdict["decision"] = "PASS_WITH_CONDITIONS"
     if verdict["decision"] == "PASS_WITH_CONDITIONS" and not verdict["conditions"]:
-        raise ReviewError("it passed with conditions and named none")
+        if not verdict["risks"] and not already_asked:
+            raise ReviewError("it passed with conditions and named none")
+        verdict["decision"] = "PASS"  # what it passed with is recorded, and stays a condition at the final gate by itself
     report = text[:start].strip()
     if not report:
         raise ReviewError("it gave a verdict without a report")
@@ -449,7 +466,7 @@ class Review:
             error, verdict = done.get("error"), {}
             if not error:
                 try:
-                    verdict, report = verdict_of(done["text"])
+                    verdict, report = verdict_of(done["text"], agent == "reviewer" and self.asked())
                     if not edited:
                         self.record(agent, verdict, report)
                 except ReviewError as problem:
@@ -474,6 +491,10 @@ class Review:
         if failed:
             raise Stopped("INCOMPLETE", *failed, "next: run this again; only the gates without a result are launched")
 
+    def asked(self) -> bool:
+        return any(result.get("conditions") or result.get("risks") for name, result in route.load_gates(self.root, self.runtime).items()
+                   if name != "reviewer")
+
     def record(self, agent: str, verdict: dict, report: str) -> None:
         path = self.folder / "artifacts" / f"{agent}-report.md"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -483,6 +504,15 @@ class Review:
         if verdict["decision"] == "PASS_WITH_CONDITIONS":
             arguments += [f"--condition={text}" for text in verdict["conditions"]]
         arguments += [f"--risk={text}" for text in verdict["risks"]]
+        if agent == "reviewer":
+            known, taken = {k: r for k, r in route.reported_risks(self.root, self.runtime).items() if r[0] != "reviewer"}, set()
+            for group in verdict["same_risk"]:
+                try:
+                    route.parse_same_risk(group, known, taken)
+                except route.RouteError as error:  # the person is asked once more than needed, which loses nothing
+                    say(f"a group of risks was ignored: {error}")
+                else:
+                    arguments.append(f"--same-risk={group}")
         arguments += [f"--trigger={name}={text}" for name, text in verdict["triggers"].items()]
         arguments += [f"--hard-to-undo={name}={text}" for name, text in verdict["hard_to_undo"].items()]
         code, out = routed(*arguments)
