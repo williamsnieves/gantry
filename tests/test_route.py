@@ -284,7 +284,10 @@ with tempfile.TemporaryDirectory() as tmp:
     run("gate", "--runtime", "claude", "--agent", "detail-analyst", "--carry-forward", "no spec or doc touched", cwd=project)
     run("gate", "--runtime", "claude", "--agent", "reviewer", "--carry-forward", "x", "--decision", "PASS", cwd=project, expect=2)
     gate("reviewer", "PASS")
-    assert "detail-analyst: carried forward (no spec or doc touched)" in ready("PRE_PR_PASS_WITH_CONDITIONS")
+    # A kept result is said, but it is not something left to resolve: the change still passes clean.
+    out = ready("PRE_PR_PASS")
+    assert "note: detail-analyst judged an earlier version and was not run again after 1 edit: no spec or doc touched" in out, out
+    assert "condition:" not in out, out
 
     # A change that edits the checks that judge it always carries a condition for a person.
     (project / "eslint.config.js").write_text("export default [{ rules: {} }];\n")
@@ -292,6 +295,89 @@ with tempfile.TemporaryDirectory() as tmp:
     for agent in required:
         gate(agent, "PASS")
     assert "a person must review: eslint.config.js" in ready("PRE_PR_PASS_WITH_CONDITIONS")
+
+# The review of one change: what a gate said first is kept when it runs again, and nothing passes to the next change.
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    git(project, "init", "-q", "-b", "main")
+    (project / ".harness").mkdir()
+    (project / ".harness/.gitignore").write_text("runtime/\n")
+    (project / "app.ts").write_text("export const a = 1;\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "base")
+    state = project / ".harness/runtime/claude"
+    recorded = lambda: json.loads((state / "gates.json").read_text())
+    history = lambda: sorted(p.name for p in (state / "history").iterdir())
+
+    def plan():
+        return run("plan", "--runtime", "claude", "--work-mode", "IMPLEMENTATION", "--scope", "BACKEND", cwd=project).stdout
+
+    def gate(agent, decision, text, *extra):
+        (state / "artifacts").mkdir(parents=True, exist_ok=True)
+        (state / f"artifacts/{agent}-report.md").write_text(text)
+        run("gate", "--runtime", "claude", "--agent", agent, "--decision", decision,
+            "--report", f".harness/runtime/claude/artifacts/{agent}-report.md", *extra, cwd=project)
+
+    # Planned on main before the branch exists, then moved to it: the same change.
+    (project / "app.ts").write_text("export const a = 2;\n")
+    assert "New change" not in plan()
+    gate("validator", "PASS", "fine\n")
+    gate("backend-code-review", "CHANGES_REQUIRED", "found a bug\n")
+    git(project, "checkout", "-q", "-b", "feature/one")
+    (project / "app.ts").write_text("export const a = 3;\n")
+    assert "New change" not in plan()
+    gate("backend-code-review", "PASS", "fixed\n")
+    run("gate", "--runtime", "claude", "--agent", "validator", "--carry-forward", "a constant", cwd=project)
+    (state / "artifacts/evidence.txt").write_text("what a condition rests on\n")
+    first = state / "history" / recorded()["change"]["history"]
+    assert (first / "02-backend-code-review-CHANGES_REQUIRED.md").read_text() == "found a bug\n"
+    assert (first / "03-backend-code-review-PASS.md").read_text() == "fixed\n"
+    log = [json.loads(line) for line in (first / "log.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in log] == ["plan", "gate", "gate", "plan", "gate", "carry-forward"], log
+    assert log[2]["decision"] == "CHANGES_REQUIRED" and log[2]["report"] == "02-backend-code-review-CHANGES_REQUIRED.md", log[2]
+
+    # Committed, and then rebased on a main that moved: still the same change.
+    git(project, "commit", "-q", "-am", "one")
+    assert "New change" not in plan()
+    git(project, "checkout", "-q", "main")
+    (project / "other.ts").write_text("export const b = 1;\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "other")
+    git(project, "checkout", "-q", "feature/one")
+    git(project, "rebase", "-q", "main")
+    (project / "app.ts").write_text("export const a = 4;\n")
+    assert "New change" not in plan() and "backend-code-review" in recorded()["gates"]
+
+    # A sibling branch from the same commit is other work: the previous review is filed whole and nothing is inherited.
+    git(project, "commit", "-q", "-am", "one, again")
+    git(project, "checkout", "-q", "-b", "two", "main")
+    (project / "other.ts").write_text("export const b = 2;\n")
+    out = plan()
+    assert f"moved to .harness/runtime/claude/history/{first.name}" in out, out
+    assert recorded()["gates"] == {} and list((state / "artifacts").iterdir()) == []
+    assert (first / "artifacts/evidence.txt").is_file() and (first / "routing-plan.yaml").is_file()
+    assert json.loads((first / "gates.json").read_text())["gates"]["backend-code-review"]["decision"] == "PASS"
+    proc = run("gate", "--runtime", "claude", "--agent", "validator", "--carry-forward", "x", cwd=project, expect=2)
+    assert "no passing result to carry forward" in proc.stderr
+
+    # Merged locally, and the next request starts from main: new work too, even on a branch with the same name.
+    gate("validator", "PASS", "fine\n")
+    git(project, "commit", "-q", "-am", "two")
+    git(project, "checkout", "-q", "main")
+    git(project, "merge", "-q", "two")
+    (project / "app.ts").write_text("export const a = 9;\n")
+    assert "New change" in plan() and recorded()["gates"] == {} and len(history()) == 3, history()
+    gate("validator", "PASS", "fine\n")
+    git(project, "commit", "-q", "-am", "three, on main")
+    git(project, "checkout", "-q", "two")
+    git(project, "merge", "-q", "main")
+    (project / "app.ts").write_text("export const a = 10;\n")
+    assert "New change" in plan() and recorded()["gates"] == {}
+
+    # A project updated in the middle of a review keeps the results it had.
+    old = {"gates": {"validator": {"decision": "PASS", "change_identity": "sha256:0", "report": "r.md", "report_sha256": "0", "conditions": []}}}
+    (state / "gates.json").write_text(json.dumps(old))
+    assert "New change" not in plan() and "validator" in recorded()["gates"] and "change" in recorded()
 
 # Review receipts: what CI can check about a pull request is that its content is the content that was reviewed.
 with tempfile.TemporaryDirectory() as tmp:
@@ -376,7 +462,7 @@ assert route.protection(".harness/receipts/abc.json")[0] == "harness"
 # Protected paths.
 for path, kind in ((".harness/core/routing/ROUTING-POLICY.md", "harness"), (".harness/bin/route.py", "harness"),
                    ("./.claude/settings.json", "harness"), (".harness/runtime/claude/routing-plan.yaml", "harness"),
-                   (".harness/runtime/opencode/gates.json", "harness"), ("eslint.config.js", "quality-config"),
+                   (".harness/runtime/opencode/gates.json", "harness"), (".harness/runtime/claude/history/x/01-qa-PASS.md", "harness"), ("eslint.config.js", "quality-config"),
                    ("apps/web/tsconfig.json", "quality-config"), (".github/workflows/ci.yml", "quality-config"),
                    ("apps/api/vitest.config.ts", "quality-config"), (".prettierrc.json", "quality-config")):
     assert (route.protection(path) or ("",))[0] == kind, path
