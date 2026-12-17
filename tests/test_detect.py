@@ -49,6 +49,42 @@ assert node["tests"] == "beside the code" and node["docs"] == [], node
 assert node["layout"] == [{"path": "apps/api", "source_files": 5}, {"path": "apps/web", "source_files": 1}], node
 assert "build" not in node["checks"] and node["ci"] == ["github-actions"] and node["notes"] == [], node
 
+# Frameworks come from the project's own packages, never from the manifests of what it installed, and a check that only the
+# packages of a workspace declare is found there.
+commands = lambda found: {name: check["command"] for name, check in found["checks"].items()}
+
+
+def workspace(root_package: dict, packages: dict[str, dict], **files: str) -> dict:
+    return detect.detect(project({
+        "package.json": json.dumps(root_package), **{f"{folder}/package.json": json.dumps(p) for folder, p in packages.items()},
+        **{f"web/src/m{i}.ts": "" for i in range(5)}, "web/src/m0.test.ts": "", **files}))
+
+
+members = {"web": {"name": "@x/web", "scripts": {"build": "vite build"}, "dependencies": {"react": "19"}}, "api": {"name": "@x/api", "dependencies": {"hono": "5"}}}
+installed = {"node_modules/keyv/package.json": json.dumps({"devDependencies": {"@biomejs/biome": "2", "jest": "30"}, "scripts": {"lint": "biome"}}),
+             "web/node_modules/undici/package.json": json.dumps({"devDependencies": {"cypress": "1"}})}
+top = {"workspaces": ["web", "api"], "scripts": {"test": "vitest run", "lint": "eslint .", "typecheck": "npm run typecheck --workspaces"}}
+npm = workspace(top, members, **installed)
+assert npm["frameworks"] == ["hono", "react"] and npm["workspaces"], npm
+assert npm["checks"]["build"] == {"command": "npm run build --workspaces --if-present", "source": "script `build` in web"}, npm
+assert npm["checks"]["lint"]["command"] == "npm run lint", "the root's own script wins"
+pnpm = workspace({}, members, **{"pnpm-lock.yaml": "", "pnpm-workspace.yaml": "packages:\n  # apps\n  - 'web'\n  - \"ap*\"\nonlyBuiltDependencies:\n  - esbuild\n"})
+assert commands(pnpm) == {"build": "pnpm -r run build"} and pnpm["frameworks"] == ["hono", "react"], pnpm
+inline = workspace({}, members, **{"pnpm-workspace.yaml": "packages: ['web', 'api']\n", "pnpm-lock.yaml": ""})
+assert commands(inline) == {"build": "pnpm -r run build"}, inline
+settings = workspace({}, members, **{"pnpm-lock.yaml": "", "pnpm-workspace.yaml": "onlyBuiltDependencies:\n  - esbuild\n"})
+assert not settings["workspaces"] and settings["checks"] == {} and "react" in settings["frameworks"], settings
+yarn = workspace({"workspaces": {"packages": ["web", "api"]}}, members, **{"yarn.lock": ""})
+assert commands(yarn) == {"build": "yarn workspace @x/web run build"}, yarn
+# With no single command known to run it, the person is told instead of a command being guessed.
+both = {folder: {**package, "scripts": {"build": "x"}} for folder, package in members.items()}
+several = workspace({"workspaces": ["web", "api"]}, both, **{"yarn.lock": ""})
+assert several["checks"] == {} and any("script `build` exists in api, web but not at the root" in note for note in several["notes"]), several
+placeholder = {**members, "api": {"scripts": {"test": 'echo "Error: no test specified" && exit 1'}}}
+assert "test" not in workspace({"workspaces": ["web", "api"]}, placeholder)["checks"]
+excluded = workspace({"workspaces": ["packages/**", "!packages/old"]}, {"packages/ui/core": {"dependencies": {"vue": "3"}}, "packages/old": {"dependencies": {"next": "1"}}, "web": {"dependencies": {"react": "1"}}})
+assert excluded["frameworks"] == ["vue"], excluded
+
 # PHP, Ruby and .NET: the manager, the frameworks and the commands their own manifests declare.
 checks = lambda found: {name: check["command"] for name, check in found["checks"].items()}
 laravel = detect.detect(project({
@@ -88,8 +124,28 @@ py = detect.detect(project({
 assert py["languages"] == ["python"] and py["package_managers"] == ["uv"] and "fastapi" in py["frameworks"], py
 assert [py["checks"][c]["command"] for c in ("test", "lint", "typecheck")] == ["uv run pytest", "uv run ruff check .", "uv run mypy ."], py
 assert py["tests"] == "in test directories" and py["layout"][0] == {"path": "app", "source_files": 4}, py
+# A path on mypy's command line replaces the ones its configuration names, so it is added only when there are none.
+typed = lambda files: commands(detect.detect(project({"requirements.txt": "mypy\nruff\n", **files})))
+assert typed({})["typecheck"] == "mypy ." and "format" not in typed({})
+assert typed({"pyproject.toml": '[tool.mypy]\nstrict = true\nfiles = ["src"]\n'})["typecheck"] == "mypy"
+assert typed({"pyproject.toml": '[tool.mypy]\nstrict = true\n[tool.other]\nfiles = ["src"]\n'})["typecheck"] == "mypy ."
+assert typed({"mypy.ini": "[mypy]\npackages = app\n"})["typecheck"] == "mypy"
+# Ruff is a formatter here when its configuration, the documentation or CI says so.
+assert typed({"README.md": "Run `ruff format --check .`\n"})["format"] == "ruff format --check ."
+assert typed({".pre-commit-config.yaml": "hooks:\n  - id: ruff-format\n"})["format"] == "ruff format --check ."
 go = detect.detect(project({"go.mod": "module x\n", **{f"m{i}.go": "" for i in range(4)}, "m0_test.go": ""}))
 assert go["checks"]["test"]["command"] == "go test ./..." and go["test_files"] == 1, go
+# Go, Rust and the like have no separate type checker, so none is reported missing; a second language brings it back.
+assert go["notes"] == [] and any("typecheck:" in line and "done by the compiler" in line for line in detect.summary(go)), go
+mixed = detect.detect(project({"go.mod": "module x\n", **{f"m{i}.go": "" for i in range(4)}, "m0_test.go": "", "web/app.ts": ""}))
+assert any("no command detected for: typecheck" in note for note in mixed["notes"]), mixed
+assert detect.recorded_languages(detect.render(mixed)) == ["go", "typescript"] and detect.recorded_languages(detect.render(empty)) == []
+sys.path.insert(0, str(ROOT / "distribution/core/.harness/bin"))
+import check as installed_check  # noqa: E402
+assert installed_check.CHECKED_BY_THE_COMPILER == detect.CHECKED_BY_THE_COMPILER
+for described, names in ((go, ("test", "lint")), (mixed, ("test", "lint", "typecheck"))):
+    home = project({".harness/project.yaml": detect.render(described)})
+    assert installed_check.expected(home) == names == detect.expected_checks(described["languages"])
 
 # A Makefile target is used when nothing more specific was found; a broken manifest is reported, not fatal.
 make = detect.detect(project({"Makefile": "test:\n\tgo test\nlint:\n\ttrue\n", "package.json": "{not json"}))

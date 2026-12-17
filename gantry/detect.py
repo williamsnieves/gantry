@@ -51,6 +51,9 @@ NODE_SCRIPTS = {
     # Only a script that checks: one named `format` usually rewrites the files, which a check must not do.
     "format": ("format:check", "format-check", "check-format", "check:format", "fmt:check", "prettier:check"),
 }
+# Building these checks their types: a project written in them has no separate type checker to run.
+# `.harness/bin/check.py` keeps the same list, because it runs where this package is not installed.
+CHECKED_BY_THE_COMPILER = {"go", "rust", "java", "kotlin", "csharp", "swift"}
 TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "e2e"}
 # Directories two levels down are what a person means by "where things go" in most repositories.
 LAYOUT_DEPTH = 2
@@ -90,6 +93,89 @@ def read(path: Path) -> str:
         return ""
 
 
+def expected_checks(languages: list[str]) -> tuple[str, ...]:
+    """The checks whose absence is worth reporting for a project in these languages."""
+    compiled = bool(languages) and set(languages) <= CHECKED_BY_THE_COMPILER
+    return ("test", "lint") if compiled else ("test", "lint", "typecheck")
+
+
+def recorded_languages(text: str) -> list[str]:
+    """The languages listed in the text of a saved `.harness/project.yaml`."""
+    block = re.search(r"^languages:[ \t]*\n((?:[ \t]+-.*\n?)+)", text, re.M)
+    return re.findall(r"-\s*[\"']?([\w+#]+)", block.group(1)) if block else []
+
+
+def manifest_of(path: Path) -> dict:
+    try:
+        data = json.loads(read(path))
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def workspace_patterns(root: Path, package: dict) -> list[str]:
+    """The folders the workspace declares, as written: in package.json, or in pnpm-workspace.yaml."""
+    declared = package.get("workspaces")
+    if isinstance(declared, dict):  # yarn's long form
+        declared = declared.get("packages")
+    patterns = [p for p in declared if isinstance(p, str)] if isinstance(declared, list) else []
+    pnpm = read(root / "pnpm-workspace.yaml") + "\n"
+    inline = re.search(r"^packages:[ \t]*\[(.*?)\]", pnpm, re.M | re.S)
+    if inline:
+        patterns += re.findall(r"""[^\s,"']+""", inline.group(1))
+    block = re.search(r"^packages:[ \t]*\n((?:[ \t]*(?:-.*|#.*)?\n)*)", pnpm, re.M)
+    if block:
+        patterns += re.findall(r"""^[ \t]*-[ \t]*["']?([^"'#\s]+)""", block.group(1), re.M)
+    return patterns
+
+
+def in_pattern(folder: str, pattern: str) -> bool:
+    """Whether a folder is one the pattern names: `*` is one level, `**` any number of them."""
+    parts = re.split(r"(\*\*/?|\*)", pattern.removeprefix("./").strip("/"))
+    regex = "".join({"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}.get(part, re.escape(part)) for part in parts)
+    return re.fullmatch(regex, folder) is not None
+
+
+def node_packages(root: Path, patterns: list[str]) -> dict[str, dict]:
+    """{folder: manifest} of the packages inside the project: the declared workspaces or, with none declared, those up to
+    two levels down. Installed dependencies are never among them: their manifests describe other projects."""
+    folders = sorted(path.parent.relative_to(root).as_posix() for path in walk(root)
+                     if path.name == "package.json" and path.parent != root)
+    if patterns:
+        wanted = [p for p in patterns if not p.startswith("!")]
+        refused = [p[1:] for p in patterns if p.startswith("!")]
+        folders = [f for f in folders if any(in_pattern(f, p) for p in wanted) and not any(in_pattern(f, p) for p in refused)]
+    else:
+        folders = [f for f in folders if f.count("/") < 2]
+    return {folder: manifest_of(root / folder / "package.json") for folder in folders}
+
+
+def scripts_of(package: dict) -> dict:
+    return package["scripts"] if isinstance(package.get("scripts"), dict) else {}
+
+
+def workspace_check(manager: str, check: str, names: tuple[str, ...], packages: dict[str, dict], found: dict) -> None:
+    """A check that only the packages of a workspace declare, as one command run from the root."""
+    name = next((n for n in names if any(n in scripts_of(p) for p in packages.values())), None)
+    if not name:
+        return
+    having = [folder for folder, package in packages.items() if name in scripts_of(package)]
+    if any("no test specified" in str(scripts_of(packages[folder])[name]) for folder in having):
+        return
+    command = None
+    if manager == "npm":
+        command = f"npm run {name} --workspaces --if-present"
+    elif manager == "pnpm":
+        command = f"pnpm -r run {name}"
+    elif manager == "yarn" and len(having) == 1 and isinstance(packages[having[0]].get("name"), str):
+        command = f"yarn workspace {packages[having[0]]['name']} run {name}"
+    if command:
+        found["checks"].setdefault(check, {"command": command, "source": f"script `{name}` in {', '.join(having)}"})
+    else:
+        found["notes"].append(f"script `{name}` exists in {', '.join(having)} but not at the root; "
+                              f"add the command that runs it under checks as {check}")
+
+
 def node(root: Path, found: dict) -> None:
     manifest = root / "package.json"
     if not manifest.is_file():
@@ -105,29 +191,44 @@ def node(root: Path, found: dict) -> None:
     declared = str(package.get("packageManager") or "").split("@")[0]
     manager = manager or declared or "npm"
     found["package_managers"].append(manager)
-    if package.get("workspaces") or (root / "pnpm-workspace.yaml").exists():
-        found["workspaces"] = True
+    # A pnpm-workspace.yaml may hold only settings: it is a workspace when it names packages.
+    patterns = workspace_patterns(root, package)
+    found["workspaces"] = bool(patterns)
+    packages = node_packages(root, patterns)
     dependencies: dict = {}
-    for manifest_path in [manifest, *sorted(root.glob("*/*/package.json"))[:50]]:
-        try:
-            data = json.loads(read(manifest_path))
-        except json.JSONDecodeError:
-            continue
-        if isinstance(data, dict):
-            for key in ("dependencies", "devDependencies", "peerDependencies"):
-                if isinstance(data.get(key), dict):
-                    dependencies.update(data[key])
+    for data in [package, *packages.values()]:
+        for key in ("dependencies", "devDependencies", "peerDependencies"):
+            if isinstance(data.get(key), dict):
+                dependencies.update(data[key])
     found["frameworks"] += sorted({label for name, label in NODE_FRAMEWORKS.items() if name in dependencies})
-    scripts = package.get("scripts") if isinstance(package.get("scripts"), dict) else {}
+    scripts = scripts_of(package)
     run = f"{manager} run" if manager != "yarn" else "yarn"
     for check, names in NODE_SCRIPTS.items():
         name = next((n for n in names if n in scripts), None)
         if not name:
+            if found["workspaces"]:
+                workspace_check(manager, check, names, packages, found)
             continue
         if check == "test" and "no test specified" in str(scripts[name]):
             continue
         command = f"{manager} test" if name == "test" else f"{run} {name}"
         found["checks"].setdefault(check, {"command": command, "source": f"package.json script `{name}`"})
+
+
+def mypy_has_targets(root: Path) -> bool:
+    """Whether mypy's own configuration says what to check. A path on the command line would replace it."""
+    for name, section in (("mypy.ini", "mypy"), (".mypy.ini", "mypy"), ("pyproject.toml", "tool.mypy"), ("setup.cfg", "mypy")):
+        match = re.search(rf"^\[{re.escape(section)}\][^\n]*\n(.*?)(?=^\[|\Z)", read(root / name), re.M | re.S)
+        if match:  # mypy reads only the first of these that configures it
+            return bool(re.search(r"^\s*(?:files|packages|modules)\s*=", match.group(1), re.M))
+    return False
+
+
+def documented(root: Path, command: str) -> str | None:
+    """The file where the project tells people, or its CI, to run this command."""
+    files = [root / name for name in ("README.md", "CONTRIBUTING.md", ".pre-commit-config.yaml", ".gitlab-ci.yml")]
+    files += sorted((root / ".github/workflows").glob("*.y*ml"))
+    return next((path.relative_to(root).as_posix() for path in files if command in read(path)), None)
 
 
 def python(root: Path, found: dict) -> None:
@@ -149,9 +250,13 @@ def python(root: Path, found: dict) -> None:
         found["checks"].setdefault("lint", {"command": f"{prefix}ruff check .", "source": f"ruff in {where}"})
     if "black" in present:
         found["checks"].setdefault("format", {"command": f"{prefix}black --check .", "source": f"black in {where}"})
-    elif "ruff" in present and "[tool.ruff.format]" in text:
-        found["checks"].setdefault("format", {"command": f"{prefix}ruff format --check .", "source": f"[tool.ruff.format] in {where}"})
-    for checker, command in (("mypy", "mypy ."), ("pyright", "pyright")):
+    elif "ruff" in present:
+        # Ruff lints without formatting in many projects, so its format check needs a sign that this one formats with it.
+        sign = f"[tool.ruff.format] in {where}" if "[tool.ruff.format]" in text else \
+            documented(root, "ruff format --check") or documented(root, "id: ruff-format")
+        if sign:
+            found["checks"].setdefault("format", {"command": f"{prefix}ruff format --check .", "source": sign})
+    for checker, command in (("mypy", "mypy" if mypy_has_targets(root) else "mypy ."), ("pyright", "pyright")):
         if checker in present:
             found["checks"].setdefault("typecheck", {"command": f"{prefix}{command}", "source": f"{checker} in {where}"})
 
@@ -290,7 +395,7 @@ def detect(project: Path) -> dict:
     others(root, found)
     terraform(root, found)
     kind = "greenfield" if source_files <= GREENFIELD_MAX_SOURCE_FILES else "brownfield"
-    missing = [check for check in ("test", "lint", "typecheck") if check not in found["checks"]]
+    missing = [check for check in expected_checks(sorted(counts)) if check not in found["checks"]]
     if kind == "brownfield" and missing:
         found["notes"].append("no command detected for: " + ", ".join(missing) + "; add it under checks or the Validator cannot run it")
     if kind == "brownfield" and not test_files:
@@ -357,6 +462,9 @@ def summary(description: dict) -> list[str]:
     ]
     for name in ("test", "lint", "typecheck", "build", "format"):
         check = description["checks"].get(name)
+        if not check and name == "typecheck" and name not in expected_checks(description["languages"]):
+            lines.append(f"  {name + ':':17} done by the compiler")
+            continue
         lines.append(f"  {name + ':':17} {check['command'] + '  (' + check['source'] + ')' if check else 'not detected'}")
     lines += [f"  note: {note}" for note in description["notes"]]
     if "docs/conventions.md" not in description["docs"]:

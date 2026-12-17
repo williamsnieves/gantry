@@ -34,6 +34,8 @@ import route  # noqa: E402
 RESULT_FILE = ".harness/runtime/checks.json"
 # Fastest first: a formatting or lint failure is known in seconds, before the tests and the build are paid for.
 ORDER = ("format", "lint", "typecheck", "test", "build")
+# Building these checks their types, so a project written only in them is not asked for a type checker. Same list as gantry/detect.py.
+CHECKED_BY_THE_COMPILER = {"go", "rust", "java", "kotlin", "csharp", "swift"}
 TAIL_LINES = 25
 TAIL_CHARS = 4000
 CHECK = re.compile(r"^  [\"']?([\w.-]+)[\"']?:\s*$")
@@ -61,6 +63,17 @@ def commands(root: Path) -> dict[str, str]:
             if isinstance(value, str) and value.strip():
                 found[name] = value.strip()
     return {name: found[name] for name in [*[n for n in ORDER if n in found], *[n for n in found if n not in ORDER]]}
+
+
+def expected(root: Path) -> tuple[str, ...]:
+    """The checks to mention when they are missing, for the languages in .harness/project.yaml."""
+    try:
+        text = (root / ".harness/project.yaml").read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    block = re.search(r"^languages:[ \t]*\n((?:[ \t]+-.*\n?)+)", text, re.M)
+    languages = set(re.findall(r"-\s*[\"']?([\w+#]+)", block.group(1))) if block else set()
+    return ("test", "lint") if languages and languages <= CHECKED_BY_THE_COMPILER else ("test", "lint", "typecheck")
 
 
 def tail(text: str) -> str:
@@ -114,14 +127,14 @@ def headline(result: dict, configured: dict[str, str]) -> str:
     return f"CHECKS: {'FAIL' if failed else 'PASS' if not left else 'INCOMPLETE'} ({'; '.join(parts)})"
 
 
-def report(result: dict, configured: dict[str, str]) -> int:
+def report(root: Path, result: dict, configured: dict[str, str]) -> int:
     for name, check in result["checks"].items():
         detail = {"pass": "PASS", "fail": f"FAIL (exit {check['exit']})", "timeout": "FAIL (timed out)",
                   "error": "FAIL (did not start)"}[check["status"]]
         print(f"check: {name:<10} {detail}  `{check['command']}`  {check['seconds']} s")
         if check["status"] != "pass" and check["output"]:
             print("\n".join("    " + line for line in check["output"].splitlines()))
-    for name in ("test", "lint", "typecheck"):
+    for name in expected(root):
         if name not in configured:
             print(f"check: {name:<10} NOT CONFIGURED (no command under `checks:` in .harness/project.yaml)")
     print(headline(result, configured))
@@ -154,7 +167,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     result = {"change": identity["value"], "checks": {name: checks[name] for name in configured if name in checks}}
     (root / RESULT_FILE).parent.mkdir(parents=True, exist_ok=True)
     (root / RESULT_FILE).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    return report(result, configured)
+    return report(root, result, configured)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -167,7 +180,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     if not result or not result["checks"]:
         print("CHECKS: STALE (the change or the commands were edited since they ran; run `python3 .harness/bin/check.py`)")
         return 1
-    code = report(result, configured)
+    code = report(root, result, configured)
     return code or (0 if all(name in result["checks"] for name in configured) else 1)
 
 

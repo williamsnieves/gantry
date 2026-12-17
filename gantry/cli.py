@@ -1042,7 +1042,7 @@ def cmd_doctor(args):
             warnings.append((f"{PROJECT_FILE} is missing; the Validator has to rediscover the check commands on every run.", "gantry inspect --write"))
         else:
             text = described.read_text(encoding="utf-8")
-            absent = [check for check in ("test", "lint", "typecheck") if not re.search(rf"^  {check}:", text, re.M)]
+            absent = [check for check in detect.expected_checks(detect.recorded_languages(text)) if not re.search(rf"^  {check}:", text, re.M)]
             if absent and re.search(r'^kind:\s*"?brownfield', text, re.M):
                 warnings.append((f"No command recorded for: {', '.join(absent)}. The Validator cannot run what is not listed.",
                                  f"add it under `checks:` in {PROJECT_FILE}, or `gantry inspect --write` after adding the tooling"))
