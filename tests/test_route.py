@@ -755,6 +755,65 @@ with tempfile.TemporaryDirectory() as tmp:
     approve("SPEC")
     assert ready().startswith("PRE_PR_PASS\n")
 
+# After a review, a sentence for people costs the gates that read it. Decided from the paths and sections edited.
+ROLLOUT = "## Rollout\n" + "Stop the service, back up the file, run the migration, start it again; undo by restoring the backup. " * 2 + "\n\n## Slices"
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    git(project, "init", "-q", "-b", "main")
+    for folder in (".harness", "docs", "src"):
+        (project / folder).mkdir()
+    (project / ".harness/.gitignore").write_text("runtime/\n")
+    (project / "README.md").write_text("# Product\n")
+    (project / "docs/conventions.md").write_text("# Conventions\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "base")
+    git(project, "checkout", "-q", "-b", "feature")
+    written = project / "docs/spec.md"
+    written.write_text(SPEC.replace("## Slices", DESIGN.replace("## Slices", ROLLOUT)))
+    (project / "src/export.py").write_text("rows = 1\n")
+    (project / "docs/guide.md").write_text("How to export.\n")
+    subprocess.run([sys.executable, str(ROUTE.parent / "spec.py"), "approve", "docs/spec.md"], cwd=project, check=True, capture_output=True)
+
+    def plan(*extra):
+        return run("plan", "--runtime", "claude", "--work-mode", "IMPLEMENTATION", "--scope", "BACKEND", "--trigger", "BEHAVIORAL=x",
+                   "--trigger", "ARCHITECTURE=x", "--behavior-source", "docs/spec.md", *extra, cwd=project).stdout
+
+    def review(*agents):
+        for agent in agents:
+            report = project / f".harness/runtime/claude/artifacts/{agent}-report.md"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text("read\n")
+            run("gate", "--runtime", "claude", "--agent", agent, "--decision", "PASS", "--report", str(report), cwd=project)
+
+    CODE = "backend-code-review, backend-architecture-review, qa"
+    ALL = ("validator", "backend-code-review", "backend-architecture-review", "qa", "detail-analyst", "reviewer")
+    assert "Lane: DESIGN" in plan()
+    review(*ALL)
+    edits = {  # what is edited: which of the three gates that judge code keep their result
+        "README.md": CODE, "docs/guide.md": CODE, "docs/CHANGELOG.md": CODE,
+        "docs/conventions.md": "", "src/export.py": "", "src/notes.md": "", "docs/diagram.svg": "",
+    }
+    for path, kept in edits.items():
+        (project / path).write_text(f"edited {path}\n")
+        out = plan()
+        assert (f"Kept, the edit touched nothing they judge: {kept}\n" in out) if kept else ("Kept" not in out), (path, out)
+        assert "next: run validator" in out  # the gates that read everything always judge the new version
+        review(*ALL)
+    # The design is what an architecture review judges; the rollout belongs to Infrastructure, when it is in the plan.
+    written.write_text(written.read_text().replace("a queue was rejected", "a job was rejected"))
+    assert "Kept, the edit touched nothing they judge: backend-code-review, qa\n" in plan()
+    review(*ALL)
+    written.write_text(written.read_text().replace("undo by restoring", "go back by restoring"))
+    out = plan()
+    assert "Kept" not in out, out
+    out = plan("--trigger", "INFRASTRUCTURE=x")
+    review(*ALL, "infrastructure")
+    written.write_text(written.read_text().replace("go back by restoring", "undo it by restoring"))
+    out = plan("--trigger", "INFRASTRUCTURE=x")
+    assert f"Kept, the edit touched nothing they judge: {CODE}\n" in out and "next: run validator" in out, out
+    review("validator")
+    assert "next: run infrastructure\n" in run("next", "--runtime", "claude", cwd=project).stdout
+
 assert "spec.py check" in run("lane", "--work-mode", "IMPLEMENTATION", "--trigger", "BEHAVIORAL=x").stdout
 assert "spec.py" not in run("lane", "--work-mode", "IMPLEMENTATION").stdout
 run("lane", "--work-mode", "IMPLEMENTATION", "--trigger", "BEHAVIORAL", expect=2)  # a trigger needs evidence

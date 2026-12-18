@@ -162,6 +162,8 @@ What separates `SPEC` from `DESIGN` is whether the change can be taken back. `ro
 
 When the lane rises after the code was written, you are asked to approve the design, and the code reviews, QA, Performance and Security keep their results if only the design was added: what they judged is the same. One that the `DESIGN` lane runs on another model runs again.
 
+The same rule makes a corrected sentence cheap. The router decides from the paths and sections that were edited, not from what the agent says about the edit: the code reviews, the architecture reviews, QA, Performance and Security keep their results when the edit is to a README, a changelog or a text file under `docs/`, or to a part of the specification they do not judge. Validator, Infrastructure, Detail Analyst and Reviewer always judge the new version. `docs/conventions.md` and `docs/learned.md` count as code: the change is judged by them.
+
 The lane also decides how much review follows. In `DESIGN` every routed gate runs. In the other lanes the code reviews, QA, Reviewer and the gate of every declared risk still run; three second looks do not:
 
 - Validator, when `check.py` ran every check the project lists on that version and all of them passed.

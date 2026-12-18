@@ -59,7 +59,7 @@ You cannot write files in this run, and nobody reads anything but your last mess
 asks for, kept proportionate to what you found, and end it with one JSON block and nothing after it:
 
 ```json
-{"decision": "PASS", "conditions": [], "findings": [], "risks": [], "triggers": {}, "hard_to_undo": {}}
+{"decision": "PASS", "conditions": [], "findings": [], "risks": [], "triggers": {}%(example)s}
 ```
 
 - `decision`: `PASS`, `PASS_WITH_CONDITIONS`, `CHANGES_REQUIRED` or `BLOCKED`: your contract's own decision, not weakened.
@@ -70,8 +70,9 @@ asks for, kept proportionate to what you found, and end it with one JSON block a
   what can happen. A person has to accept each one. Leave out what a specification marked as approved already says.
 - `triggers`: a risk outside your own scope that another gate should judge, as `{"DIMENSION": "what you saw"}`.
   Dimensions: %(dimensions)s.
-- `hard_to_undo`: only when one of these is true of the change, as `{"ENTRY": "why"}`:
-%(entries)s
+%(undo)s"""
+HARD_TO_UNDO = """- `hard_to_undo`: only when one of these is true of the change, as `{"ENTRY": "why"}`:
+%s
 """
 
 
@@ -166,7 +167,8 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
         f"Change: {identity}. Lane: {plan['lane']}. Work mode: {plan['work_mode']}. Scopes: {', '.join(plan['scopes'])}.\n"
         "Risks declared or detected:\n" + "\n".join(f"- {t['dimension']}: {t['evidence']}" for t in plan["risk_triggers"]) + "\n",
     ]
-    if plan.get("undo"):
+    lighter = plan["lane"] != "DESIGN"  # a change already treated as hard to undo is not asked whether it is
+    if plan.get("undo") and lighter:
         parts.append(f"The builder claims the change can be taken back: \"{plan['undo']}\". Judge that claim. If it is only imprecise, "
                      "say so in the report; if an entry under `hard_to_undo` below is true of the change, name it.\n")
     context = [name for name in (".harness/project.yaml", "docs/conventions.md") if (root / name).is_file()]
@@ -203,8 +205,9 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
         parts.append(REVIEWER_RISKS % "\n".join(risks))
     if agent == "reviewer" and not any(e["agent"] == "detail-analyst" and e["applicability"] == "REQUIRED" for e in plan["agents"]):
         parts.append("The plan does not require Detail Analyst: check as well that the specification, the tests and the documentation agree with the code.\n")
-    parts.append(ANSWER % {"dimensions": ", ".join(route.TRIGGERS),
-                           "entries": "\n".join(f"  - `{name}`: {text}" for name, text in route.HARD_TO_UNDO.items())})
+    entries = "\n".join(f"  - `{name}`: {text}" for name, text in route.HARD_TO_UNDO.items())
+    parts.append(ANSWER % {"dimensions": ", ".join(route.TRIGGERS), "example": ', "hard_to_undo": {}' if lighter else "",
+                           "undo": HARD_TO_UNDO % entries if lighter else ""})
     return "\n".join(parts)
 
 
@@ -514,7 +517,8 @@ class Review:
                 else:
                     arguments.append(f"--same-risk={group}")
         arguments += [f"--trigger={name}={text}" for name, text in verdict["triggers"].items()]
-        arguments += [f"--hard-to-undo={name}={text}" for name, text in verdict["hard_to_undo"].items()]
+        if route.rising_matters(self.root, self.runtime):
+            arguments += [f"--hard-to-undo={name}={text}" for name, text in verdict["hard_to_undo"].items()]
         code, out = routed(*arguments)
         if code != 0:
             raise ReviewError(out.removeprefix("route.py: "))

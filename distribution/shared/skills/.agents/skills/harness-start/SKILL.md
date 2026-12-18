@@ -11,6 +11,7 @@ You build; the harness decides how much has to be settled first and checks the r
 
 - Read `docs/conventions.md` and `.harness/project.yaml` when they exist. If `docs/conventions.md` is missing, say so once and suggest the `harness-onboard` skill; do not stop for it.
 - Read the code the request touches.
+- If the code already does what is asked, on this branch or on the main one, say so now and stop: show where it is, and ask what the user wants changed. Do not ask your other questions, write a specification, ask for an approval or start a review for work that is already there. A session opened in the wrong folder looks like this.
 - Ask the user only what would change what you build, in one message, five questions at most, each with the answer you would assume. If nothing is unclear, ask nothing.
 
 ## 2. Pick the lane
