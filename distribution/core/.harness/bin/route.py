@@ -51,6 +51,14 @@ AGENTS = (
 SPECIALISTS = AGENTS[1:9]
 # Gates whose answer depends on the code and the accepted behavior, not on how the design is written down.
 JUDGE_CODE = ("backend-code-review", "frontend-code-review", "qa", "performance", "security")
+ARCHITECTURE_REVIEWS = ("backend-architecture-review", "frontend-architecture-review")
+# Gates that keep a passing result after an edit to what they do not judge. Decided from the paths and the sections that
+# were edited, never from what anyone says about the edit. The gates that read everything are not here.
+KEEPABLE = JUDGE_CODE + ARCHITECTURE_REVIEWS
+# Files that describe the product to people. The conventions and the learned rules are not here: code is judged by them.
+PROSE_NAMES = ("README", "CHANGELOG", "CHANGES", "HISTORY", "CONTRIBUTING")
+PROSE_SUFFIXES = (".md", ".rst", ".txt", ".adoc")
+JUDGED_BY = ("docs/conventions.md", "docs/learned.md")
 APPLICABILITY = ("REQUIRED", "CONDITIONAL", "NOT_APPLICABLE", "NOT_TRIGGERED", "ALREADY_SATISFIED", "BLOCKED")
 
 WORK_MODES = {
@@ -1135,17 +1143,35 @@ def found_hard_to_undo(root: Path, runtime: str) -> list[str]:
             for agent, result in sorted(state.get("gates", {}).items()) for item in result.get("hard_to_undo", [])]
 
 
-def judged_digest(root: Path, sources: list[str]) -> str:
-    """The digest of what a reviewer of the code judges it by: every changed file, and of the specification only what
-    it asks of the code. The design, the order of the work and the risks a person accepts may be written down later."""
+def prose(path: str, sources: list[str]) -> bool:
+    """A file that tells people about the product: a README or a changelog anywhere, or a text file under docs/."""
+    name = path.rsplit("/", 1)[-1]
+    if path in sources or path in JUDGED_BY or not name.lower().endswith(PROSE_SUFFIXES):
+        return False
+    return path.startswith("docs/") or name.upper().startswith(PROSE_NAMES)
+
+
+def judged_digest(root: Path, plan: dict, agent: str) -> str:
+    """The digest of what this gate judges the change by.
+
+    Left out: files written for people, which Detail Analyst and Reviewer read; and of the specification, the sections
+    that ask nothing of the code. An architecture review does judge the design. The rollout is left out only when the
+    plan has Infrastructure, the gate that owns it, which never keeps a result.
+    """
     import spec
+    sources = plan.get("accepted_behavior_sources") or []
+    skipped = set(spec.NOT_ASKED_OF_THE_CODE) - ({"Design"} if agent in ARCHITECTURE_REVIEWS else set())
+    if any(e["agent"] == "infrastructure" and e["applicability"] == "REQUIRED" for e in plan["agents"]):
+        skipped.add("Rollout")
     digest = hashlib.sha256()
     for path in change_identity(root)[1]:
         file = root / path
+        if prose(path, sources):
+            continue
         content = file.read_bytes() if file.is_file() else b"<deleted>"
         if path in sources and file.is_file():
             text = content.decode("utf-8", "replace")
-            asked = {name: body for name, body in spec.sections(text).items() if name not in spec.NOT_ASKED_OF_THE_CODE}
+            asked = {name: body for name, body in spec.sections(text).items() if name not in skipped}
             content = json.dumps([text.split("\n## ", 1)[0], asked], sort_keys=True).encode() if asked else content
         digest.update(path.encode() + b"\0" + content + b"\0")
     return digest.hexdigest()[:16]
@@ -1154,18 +1180,18 @@ def judged_digest(root: Path, sources: list[str]) -> str:
 def keep_unaffected(root: Path, runtime: str, plan: dict) -> list[str]:
     """Carry forward the gates that judge code when nothing they judge was edited. Returns the gates kept.
 
-    This is what happens when the lane rises after the code was written: a design is added to the specification and
-    approved, and the code is the code they already passed. A gate that now calls for another model runs again.
+    Two common cases: the lane rises after the code was written and a design is added to the specification; and a
+    review asks for a sentence in the README or in the rollout. A gate that now calls for another model runs again.
     """
     gates, identity, kept = load_gates(root, runtime), plan["change_identity"]["value"], []
-    digest, models = judged_digest(root, plan["accepted_behavior_sources"]), configured_models(root, runtime)
+    models = configured_models(root, runtime)
     for entry in plan["agents"]:
         agent, result = entry["agent"], gates.get(entry["agent"])
-        if (agent not in JUDGE_CODE or entry["applicability"] != "REQUIRED" or not result or result["decision"] not in PASSING
-                or result["change_identity"] == identity or result.get("judged") != digest
+        if (agent not in KEEPABLE or entry["applicability"] != "REQUIRED" or not result or result["decision"] not in PASSING
+                or result["change_identity"] == identity or result.get("judged") != judged_digest(root, plan, agent)
                 or result.get("model") != models.get(entry["model_tier"])):
             continue
-        reason = "only the design, the slices or the accepted risks of the specification were edited, no code and no criterion"
+        reason = "the edit is to files written for people or to parts of the specification this gate does not judge; no code and no criterion"
         result.setdefault("carried_forward", []).append({"from": result["change_identity"], "reason": reason})
         result["change_identity"] = identity
         kept.append(agent)
@@ -1293,6 +1319,14 @@ def reported_risks(root: Path, runtime: str) -> dict[str, tuple[str, str]]:
             for number, risk in enumerate(result.get("risks", []), 1)}
 
 
+def rising_matters(root: Path, runtime: str) -> bool:
+    """Whether naming what makes the change hard to undo would change anything: not once it is in DESIGN."""
+    try:
+        return parse((state_dir(root, runtime) / "routing-plan.yaml").read_text(encoding="utf-8")).get("lane") in ("DIRECT", "SPEC")
+    except (OSError, RouteError):
+        return True
+
+
 def unaccepted_risks(root: Path, runtime: str) -> list[list[tuple[str, str]]]:
     """The risks no person has accepted, each as the [(id, text), ...] of the gates that reported it.
 
@@ -1380,7 +1414,7 @@ def judged_with(root: Path, runtime: str, agent: str) -> dict:
         routed = next(e["model_tier"] for e in plan["agents"] if e["agent"] == agent)
     except (OSError, RouteError, KeyError, StopIteration):
         return {}
-    return {"judged": judged_digest(root, plan.get("accepted_behavior_sources") or []),
+    return {"judged": judged_digest(root, plan, agent),
             "model": configured_models(root, runtime).get(routed)}
 
 
@@ -1451,7 +1485,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         gates[args.agent]["risks"] = risks
     if same:
         gates[args.agent]["same_risks"] = same
-    if args.agent in JUDGE_CODE:
+    if args.agent in KEEPABLE:
         gates[args.agent].update(judged_with(root, args.runtime, args.agent))
     save_gates(root, args.runtime, gates)
     remember(root, args.runtime, {"event": "gate", "agent": args.agent, "decision": args.decision, "change_identity": identity["value"],

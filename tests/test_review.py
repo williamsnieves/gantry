@@ -126,7 +126,7 @@ call = project.calls("security")[0]
 assert "Write" in call["args"][call["args"].index("--disallowedTools"):] and "--strict-mcp-config" in call["args"] and call["ttl"] == "5m"
 assert not any(a.startswith("Bash") for a in call["args"])
 assert "+rows = 'first version'" in call["prompt"] and "AC-1: a file is downloaded" in call["prompt"]  # an untracked file is in the diff
-assert "not approved by a person, which this lane does not need" in call["prompt"] and "nothing is stored and nothing is sent" in call["prompt"] and "CHECKS: PASS" in call["prompt"]
+assert "not approved by a person, which this lane does not need" in call["prompt"] and '"hard_to_undo": {}' in call["prompt"] and "nothing is stored and nothing is sent" in call["prompt"] and "CHECKS: PASS" in call["prompt"]
 assert call["prompt"].count("AC-1: a file is downloaded") == 1  # the new specification is given once
 assert "gate-report" not in call["prompt"] and "security: PASS" in project.calls("reviewer")[0]["prompt"]
 assert (project.state / "artifacts/security-report.md").read_text() == "# security\n\nRead it all.\n"  # the report, without the verdict
@@ -178,8 +178,10 @@ project = Project()
 out = project.first(expect=1)
 assert out.startswith("REVIEW: NEEDS_PERSON\n") and "no person approved docs/spec.md" in out and not project.calls(), out
 project.tool("spec.py", "approve", "docs/spec.md")
+project.answer("qa", {"verdict": {"hard_to_undo": {"NEW_DATA": "the previous version would misread it"}}})
 out = project.review()
 assert out.startswith("REVIEW: READY\n") and "approved by a person as it is now" in project.calls("qa")[0]["prompt"], out
+assert "hard_to_undo" not in project.calls("qa")[0]["prompt"] and "hard_to_undo" not in (project.state / "gates.json").read_text()  # already DESIGN
 assert [c["agent"] for c in project.calls()][0] == "validator" and [c["agent"] for c in project.calls()][-2:] == ["detail-analyst", "reviewer"]
 assert "Bash(python3 .harness/bin/check.py status)" in project.calls("validator")[0]["args"]
 

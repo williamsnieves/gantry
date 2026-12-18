@@ -16,8 +16,9 @@ not:
 rerun everything
 ```
 
-`route.py plan` applies this by itself in one case: when only the design, the slices, the problem, the open questions or
-the accepted risks of the specification were edited, the code reviews, QA, Performance and Security keep their results.
+`route.py plan` applies this by itself, from the paths and sections edited: the code reviews, the architecture reviews, QA,
+Performance and Security keep their results when the edit is to a README, a changelog or a text file under `docs/`, or to a
+part of the specification they do not judge. Validator, Infrastructure, Detail Analyst and Reviewer never keep one this way.
 
 ## Inputs
 
