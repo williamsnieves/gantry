@@ -75,11 +75,50 @@ def masked(text: str) -> str:
     return STRING.sub(lambda m: m.group(1) + " " * (len(m.group(0)) - 2) + m.group(1), text)
 
 
-def mutants_of(text: str) -> list[dict]:
-    """Every single change the operators make to one line: {kind, was, now, text}. One per operator pattern."""
+def code_of(source: str) -> list[str]:
+    """The file's lines with the inside of every string blanked, also of one that runs over several lines.
+
+    A line of SQL inside a triple-quoted or backtick string is text, not code: read line by line it looks like an
+    expression, and a mutant of it changes a query the tests may never compare. A quote in a comment can blank the
+    rest of that line, which only costs mutants.
+    """
+    out, quote, index = [], None, 0
+    while index < len(source):
+        char = source[index]
+        if quote is None:
+            triple = source[index:index + 3]
+            if triple in ('"""', "'''"):
+                quote, step = triple, 3
+            else:
+                quote, step = (char if char in "\"'`" else None), 1
+            out.append(source[index:index + step])
+            index += step
+        elif char == "\\" and index + 1 < len(source):
+            out.append("  " if source[index + 1] != "\n" else " \n")
+            index += 2
+        elif source.startswith(quote, index):
+            out.append(quote)
+            index += len(quote)
+            quote = None
+        elif char == "\n":
+            out.append(char)
+            index += 1
+            if len(quote) == 1 and quote != "`":  # an ordinary string ends with its line; so does a stray apostrophe
+                quote = None
+        else:
+            out.append(" ")
+            index += 1
+    return "".join(out).split("\n")
+
+
+def mutants_of(text: str, visible: str | None = None) -> list[dict]:
+    """Every single change the operators make to one line: {kind, was, now, text}. One per operator pattern.
+
+    `visible` is the line as `code_of` sees it in its file; without it the line is read alone.
+    """
     if NOT_LOGIC.search(text):
         return []
-    visible, found = masked(text), []
+    visible, found = (visible if visible is not None and len(visible) == len(text) else masked(text)), []
     for kind, pattern, replacement in OPERATORS:
         match = pattern.search(visible)
         if match:
@@ -90,10 +129,16 @@ def mutants_of(text: str) -> list[dict]:
 
 def candidates(root: Path, paths: list[str], base: str | None) -> list[dict]:
     """Mutants of the added lines of runtime code, ordered so a bounded run covers as many lines as it can."""
-    per_line = []
+    per_line, files = [], {}
     for path, number, text in scan.added_lines(root, paths, base):
         if path.endswith(scan.CODE) and not scan.NOT_RUNTIME.search(path) and len(text) <= 400:
-            found = [{"path": path, "line": number, **mutant} for mutant in mutants_of(text)]
+            if path not in files:
+                try:
+                    files[path] = code_of((root / path).read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError):
+                    files[path] = []
+            visible = files[path][number - 1] if 0 < number <= len(files[path]) else None
+            found = [{"path": path, "line": number, **mutant} for mutant in mutants_of(text, visible)]
             if found:
                 per_line.append(found)
     ordered, depth = [], 0

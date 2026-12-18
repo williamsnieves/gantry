@@ -404,7 +404,7 @@ Here the tests tried a total of 99 and of 101; nothing tried 100, so nothing wou
 
 - **What is mutated:** only added lines of runtime code, never tests, scripts or migrations. Operators: comparison boundaries, equality, `&&`/`||`, a removed negation, `true`/`false`, `+ - *`. Strings, imports and types are left alone.
 - **What judges it:** the test command recorded in `.harness/project.yaml`. It is not an argument, so the agent being judged does not choose it, and the tests must pass before any mutation.
-- **Bounded:** at most `--max` mutants (12), spread over the added lines, within `--budget` seconds (600). What was not run is said in the same line.
+- **Bounded:** at most `--max` mutants (12), spread over the added lines, within `--budget` seconds (600). What was not run is said in the same line, and is a condition at the final gate. A line inside a string that runs over several lines, such as a SQL query, is not mutated.
 - **Safe to interrupt:** the file is saved before each mutant and put back after it. If a run is killed, the next run or `mutate.py restore` puts it back, and the final gate blocks while a mutant is in the code.
 - **A result is for one version:** edit the change, including adding the missing test, and the gate asks for a new run.
 

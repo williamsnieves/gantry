@@ -200,6 +200,11 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
         parts.append(block("edited-since-that-report", since or "(nothing in the files; the plan changed)"))
         parts.append("You judged an earlier version. Check that what you asked for is done and judge what was edited since; "
                      "keep what still holds without proving it again. Your report has to stand on its own.\n")
+    survivors = (mutate.load_result(root) or {}) if agent == "qa" and mutate.enabled(root) else {}
+    if survivors.get("change") == identity and survivors.get("survived"):
+        parts.append(block("mutants-the-tests-did-not-notice", "\n".join(mutate.describe(m) for m in survivors["survived"])))
+        parts.append("For each of those, say in the report whether the changed line behaves the same (then no test can tell them apart, "
+                     "and nothing is owed) or which test is missing (then it is a finding).\n")
     risks = [f"- {key}: {text}" for key, (by, text) in route.reported_risks(root, runtime).items() if by != "reviewer"]
     if agent == "reviewer" and risks:
         parts.append(REVIEWER_RISKS % "\n".join(risks))

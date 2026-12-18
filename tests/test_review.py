@@ -162,6 +162,15 @@ again = project.calls("backend-code-review")[1]["prompt"]
 assert "<your-earlier-report>" in again and "-rows = 'first version'\n+rows = 'second version'" in again, again
 assert "--keep needs a reason" in project.review("--keep", "qa", expect=2)
 
+# A mutant the tests did not notice, left on purpose, is put to QA: it can tell an equivalent change from a missing test.
+project = Project()
+(project.root / ".harness/harness.config.yaml").write_text("pre_pr:\n  mutation: true\n")
+(project.root / "src/export.py").write_text("def more(a, b):\n    return a >= b\n")
+assert "the tests pass with src/export.py:2 `>=` changed to `>`" in project.first(UNDO, expect=1) and not project.calls()
+project.first(UNDO, "--leave-survivors")
+assert "<mutants-the-tests-did-not-notice>\nsrc/export.py:2 `>=` changed to `>`" in project.calls("qa")[0]["prompt"]
+assert "mutants-the-tests" not in project.calls("security")[0]["prompt"]
+
 # The checks go first, and a failing one launches nothing.
 project = Project(checks="false")
 out = project.first(UNDO, expect=1)

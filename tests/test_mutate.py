@@ -32,6 +32,20 @@ for untouched in ('const message = "a >= b && true";', "import { a } from './a';
                   "export type Level = 'a' | 'b';", "// if (a >= b)", "const n = -1;", "items.map((item) => item.id)"):
     assert mutate.mutants_of(untouched) == [], (untouched, mutate.mutants_of(untouched))
 
+# A line inside a string that runs over several lines is text. Read alone it would look like code.
+SOURCE = '''x = a >= b  # don't
+SQL = """
+SELECT * FROM t WHERE a >= b and c == d
+"""
+y = f(`
+ a && b
+`) || c
+z = "it's" + 'a >= b' + q
+'''
+seen = [sorted((m["was"], m["now"]) for m in mutate.mutants_of(line, code)) for line, code in zip(SOURCE.split("\n"), mutate.code_of(SOURCE))]
+assert seen == [[(">=", ">")], [], [], [], [], [], [("||", "&&")], [("+", "-")], []], seen
+assert changes("SELECT * FROM t WHERE a >= b and c == d") != set()  # which is what happened before
+
 with tempfile.TemporaryDirectory() as tmp:
     project = Path(tmp).resolve()
     (project / "src").mkdir()
@@ -106,8 +120,10 @@ with tempfile.TemporaryDirectory() as tmp:
     out = run("mutate.py", "--max", "2", cwd=project)
     assert "not run (limit of 2 mutants" in out and "of 2 mutants killed" in out, out
     out = run("route.py", "ready", "--runtime", "claude", cwd=project, expect=1)  # the edit made the gates stale; the count is still said
-    out = review("PRE_PR_PASS_WITH_CONDITIONS" if "survived:" in run("mutate.py", "--max", "2", cwd=project) else "PRE_PR_PASS")
+    run("mutate.py", "--max", "2", cwd=project)
+    out = review("PRE_PR_PASS_WITH_CONDITIONS")  # part of the lines was not tried, and a person is told so
     assert " not run" in out.split("pillar: quality")[1].splitlines()[0], out
+    assert "condition: mutation testing stopped at its limit with" in out and "changes to the added lines not tried" in out, out
     with (project / "tests/test_pricing.py").open("a") as file:
         file.write("        self.assertTrue(False)\n")
     out = run("mutate.py", cwd=project, expect=1)
