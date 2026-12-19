@@ -244,6 +244,10 @@ with tempfile.TemporaryDirectory() as tmp:
     ready("PRE_PR_PASS")
     approvals.write_text(json.dumps({"docs/specs/change.md": {"sha256": "0" * 64}}))
     assert "no person approved" in ready("PRE_PR_PASS_WITH_CONDITIONS")
+    # The approval covers what the specification decides: an edit to its problem or its open questions is noted, not asked about.
+    approvals.write_text(json.dumps({"docs/specs/change.md": {"sha256": "0" * 64, "decided": hashlib.sha256(b"").hexdigest()}}))
+    out = ready("PRE_PR_PASS")
+    assert "note: docs/specs/change.md was edited after a person approved it, only where an approval does not reach" in out, out
     approvals.unlink()
     plan()
     for agent in required:

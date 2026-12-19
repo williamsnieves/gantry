@@ -241,7 +241,8 @@ GUARDRAILS = (
     ("specify", "a specification has its criteria, and each criterion is delivered by a slice",
      "`spec.py check`", ""),
     ("specify", "a design is approved by a person",
-     "the final gate carries a condition until `spec.py approve` was run on the current text",
+     "the final gate carries a condition until `spec.py approve` was run on what the specification decides as it is now: "
+     "every section but Problem and Open questions, whose edits it notes instead",
      "`spec.py approve` asks the person to confirm; a reviewing agent cannot run it"),
     ("build", "a failing check is fixed in the code, not by weakening the check",
      "the final gate carries a condition naming any lint, type, test or CI configuration the change edits",
@@ -1079,10 +1080,24 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 
 def approved(root: Path, source: str) -> bool:
-    """Whether a person approved this file as it is now."""
+    """Whether a person approved what this file decides, as it is now. An approval recorded before sections were told
+    apart covers the whole file."""
+    import spec
     try:
         recorded = json.loads((root / APPROVALS_FILE).read_text(encoding="utf-8")).get(Path(source).as_posix(), {})
-        return recorded.get("sha256") == hashlib.sha256((root / source).read_bytes()).hexdigest()
+        data = (root / source).read_bytes()
+        if recorded.get("sha256") == hashlib.sha256(data).hexdigest():
+            return True
+        return bool(recorded.get("decided")) and recorded["decided"] == spec.decided(data.decode("utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return False
+
+
+def edited_since_approval(root: Path, source: str) -> bool:
+    """The approval stands, and the file is not the one the person read: what it does not cover was edited since."""
+    try:
+        recorded = json.loads((root / APPROVALS_FILE).read_text(encoding="utf-8")).get(Path(source).as_posix(), {})
+        return approved(root, source) and recorded.get("sha256") != hashlib.sha256((root / source).read_bytes()).hexdigest()
     except (OSError, json.JSONDecodeError, AttributeError):
         return False
 
@@ -1631,6 +1646,8 @@ def notes(root: Path, runtime: str) -> list[str]:
     lines = []
     if plan.get("undo") and plan["lane"] == "SPEC" and any(t["dimension"] in DESIGN_TRIGGERS for t in plan["risk_triggers"]):
         lines.append(f"reviewed as a change that can be undone: {plan['undo']}")
+    lines += [f"{source} was edited after a person approved it, only where an approval does not reach (## Problem, ## Open questions)"
+              for source in plan.get("accepted_behavior_sources") or [] if edited_since_approval(root, source)]
     lines += [f"risk accepted by a person: {a['risk']} ({a['agent']})"
               for a in load_state(root, runtime).get("accepted_risks", []) if a["risk"] in gates.get(a["agent"], {}).get("risks", [])]
     for entry in plan["agents"]:

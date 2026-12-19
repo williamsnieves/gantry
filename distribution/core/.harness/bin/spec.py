@@ -8,6 +8,10 @@ A specification is short and has fixed headings. This checks what needs no
 judgement: the headings are there, every acceptance criterion has an id, every
 criterion is delivered by a slice, and a DESIGN-lane change has its design.
 Whether the criteria are the right ones is for the user and the reviewers.
+
+An approval covers what was decided: every section except Problem and Open
+questions. Rewording the problem, or closing a question, leaves it standing;
+an edit anywhere else voids it.
 """
 from __future__ import annotations
 
@@ -22,6 +26,8 @@ HEADINGS = ("Problem", "Behavior", "Out of scope", "Slices", "Open questions")
 MAX_WORDS = 800
 # Sections a reviewer of the code does not judge it by; editing them leaves a review of the code standing.
 NOT_ASKED_OF_THE_CODE = ("Problem", "Design", "Slices", "Open questions", "Accepted risks")
+# Sections that say why the change exists and what is still unknown. A person approves what was decided, which is the rest.
+NOT_APPROVED = ("Problem", "Open questions")
 APPROVALS_FILE = ".harness/runtime/approvals.json"
 CRITERION = re.compile(r"^\s*[-*]\s+\**(AC-\d+)\**\s*[:.]\s*(\S.*)$", re.M)
 REFERENCE = re.compile(r"\bAC-\d+\b")
@@ -34,6 +40,16 @@ def sections(text: str) -> dict[str, str]:
     for name, body in zip(parts[1::2], parts[2::2]):
         out[name.strip()] = body.strip()
     return out
+
+
+def decided(text: str) -> str:
+    """A digest of what an approval covers: every section but those in NOT_APPROVED, with its heading, in the order written.
+    Trailing spaces and blank lines around a section do not count."""
+    digest = hashlib.sha256()
+    for name, body in sections(text).items():
+        if name not in NOT_APPROVED:
+            digest.update(name.encode() + b"\0" + "\n".join(line.rstrip() for line in body.splitlines()).encode() + b"\0")
+    return digest.hexdigest()
 
 
 def accepted_risks(text: str) -> list[str]:
@@ -81,7 +97,7 @@ def problems(path: Path, lane: str, rollout: bool = False) -> tuple[list[str], l
 
 
 def approve(spec: str, lane: str, root: Path) -> int:
-    """Record that a person approved the specification as it is now. An edit afterwards voids the approval."""
+    """Record that a person approved the specification as it is now. An edit to what it decides voids the approval."""
     try:
         relative = (root / spec).resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
@@ -99,10 +115,11 @@ def approve(spec: str, lane: str, root: Path) -> int:
         approvals = json.loads(record.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         approvals = {}
-    approvals[relative] = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "lane": lane}
+    approvals[relative] = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "lane": lane,
+                           "decided": decided(path.read_text(encoding="utf-8", errors="replace"))}
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(approvals, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"SPEC: APPROVED ({relative})\n  editing the specification voids the approval")
+    print(f"SPEC: APPROVED ({relative})\n  an edit voids the approval, unless it only touches ## {' or ## '.join(NOT_APPROVED)}")
     return 0
 
 
