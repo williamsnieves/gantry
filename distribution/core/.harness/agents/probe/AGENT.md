@@ -43,10 +43,19 @@ Every request and its answer is recorded by the harness. A report with no reques
 
 - `PASS`: every promise held under the attempts you made.
 - `PASS_WITH_CONDITIONS`: it held, and something has to be settled later that you can name in one sentence.
-- `CHANGES_REQUIRED`: an acceptance criterion does not hold, or data is lost, corrupted or exposed. Give the shortest sequence of requests that shows it, so the builder can turn it into a failing test before fixing it.
+- `CHANGES_REQUIRED`: an acceptance criterion does not hold, or the change loses, corrupts or exposes data. Give the shortest sequence of requests that shows it, so the builder can turn it into a failing test before fixing it.
 - `BLOCKED`: you could not use the application.
 
 Behavior the specification does not decide is not a defect of the change: report it as a risk, saying what is left out and what can happen. Do not call a decision of an approved specification a defect.
+
+### A defect that was there before the change
+
+You use the whole application, so you will meet defects this change did not cause. Before you block on one, ask whether the same requests would fail the same way without the change. Read the change to answer: it is included in your prompt.
+
+- If the change adds a request of the sequence, or alters what one of them does, the defect is the change's. A table that always reused ids did no harm until this change let records be deleted: that is a finding.
+- If every request of the sequence existed before and the change leaves them as they were, the defect is earlier. Report it as a risk, starting with `Existed before this change:`, with the sequence that shows it and what is lost. It does not change your decision. A person then accepts it or has it fixed in a change of its own, and a change that did not cause it is not held back.
+
+When you cannot tell which it is, treat it as the change's.
 
 ## Report
 

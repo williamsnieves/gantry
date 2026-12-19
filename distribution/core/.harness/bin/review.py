@@ -165,7 +165,7 @@ that match the tests prove little. Go for what only shows across requests: creat
 an edit or a delete that arrives late; the same request twice; several at once (`curl --parallel`); an answer fed back as the next
 request; the second user's records reached with the first one's. In the report give, for each attempt, the requests in order, what
 came back and what should have. What breaks an acceptance criterion or loses or corrupts data is a finding; what the specification
-does not decide is a risk.
+does not decide is a risk, and so is a defect that the same requests would show without this change.
 """
 
 REVIEWER_RISKS = """The gates recorded these risks, and a person has to accept each one:

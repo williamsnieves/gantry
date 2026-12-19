@@ -212,6 +212,7 @@ run:
 - **When it runs:** for a `SPEC` or `DESIGN` change to a backend with a behavior, data-integrity, migration, compatibility or user-impact trigger, after the other specialists passed. Without a confirmed block the final gate notes that nobody used the application.
 - **Who starts what:** `review.py` starts the application on a free port with temporary data and stops it whatever happens. The gate starts nothing and may only run `curl` against the address it is given.
 - **What counts as evidence:** every request and its answer is recorded in `.harness/runtime/<tool>/artifacts/probe-requests.jsonl`. A gate that made no request has no result.
+- **A defect that was already there:** the gate uses the whole application, so it can meet a defect the change did not cause. When the same requests would fail the same way without the change, it is reported as a risk for a person to accept or have fixed apart, and the change is not held back.
 - **Limits:** HTTP interfaces only, no browser yet; Claude Code only, because the other tools have no program that runs the review; the application runs with your environment and can reach whatever it reaches from your machine, so point its data and its outgoing calls somewhere safe in `env`.
 
 ## Which model runs each gate

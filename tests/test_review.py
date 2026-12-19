@@ -307,6 +307,7 @@ assert out.startswith("REVIEW: READY\n") and "gate: probe PASS" in out, out
 ran = [c["agent"] for c in project.calls()]
 assert max(ran.index(a) for a in ("backend-code-review", "qa", "security")) < ran.index("probe") < ran.index("reviewer"), ran
 call = project.calls("probe")[0]
+assert "would show without this change" in call["prompt"], "the probe is told what to do with an earlier defect"
 assert call["probe"].startswith("http://127.0.0.1:") and call["probe"] in call["prompt"] and "Bash(curl:*)" in call["args"], call["args"]
 assert "create, delete, create again" in call["prompt"]
 assert project.calls("qa")[0]["probe"] is None and not any(a.startswith("Bash") for a in project.calls("qa")[0]["args"])
