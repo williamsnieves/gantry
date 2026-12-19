@@ -178,6 +178,8 @@ with tempfile.TemporaryDirectory() as tmp:
     git(project, "commit", "-q", "-m", "wider titles")
     out = check("RELEASE_READY_WITH_CONDITIONS")
     assert "Its commit message carries what the change does" in out and "are not committed" not in out, out
+    git(project, "config", "user.name", "t")  # the script commits as whoever git says the person is
+    git(project, "config", "user.email", "t@example.invalid")
     out = run("release.py", "record", "--outcome", "SHIPPED", "--change", "wider titles", "--commit", cwd=project)
     assert "committed docs/releases.md" in out and "left open:" in out, out
     log = subprocess.run(["git", "log", "-1", "--format=%s", "--name-only"], cwd=project, capture_output=True, text=True).stdout.split()
