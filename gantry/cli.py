@@ -817,8 +817,15 @@ def cmd_inspect(args):
     if args.write:
         if not (project / ".harness").is_dir():
             raise SystemExit("The harness is not installed in this project; run `gantry install` first.")
-        (project / PROJECT_FILE).write_text(detect.render(description), encoding="utf-8")
+        target = project / PROJECT_FILE
+        kept = detect.run_block(target.read_text(encoding="utf-8")) if target.is_file() else ""
+        proposal = None if kept else detect.run_proposal(project, description)
+        target.write_text(detect.render(description) + (kept or (detect.render_run(proposal) if proposal else "")), encoding="utf-8")
         print(f"write: {PROJECT_FILE}")
+        if proposal:
+            print(f"  run: proposed `{proposal['command']}` ({proposal['source']}). The Probe gate, which uses the running application, "
+                  f"stays off until you correct the `run:` block in {PROJECT_FILE} and set `confirmed: true`; "
+                  "`python3 .harness/bin/live.py check` tries it")
 
 def cmd_skills(args):
     """Lint the skills installed in a project, or any directory of skills."""
@@ -972,6 +979,7 @@ def cmd_doctor(args):
         ".harness/bin/check.py",
         ".harness/bin/refactor.py",
         ".harness/bin/review.py",
+        ".harness/bin/live.py",
         ".harness/bin/learn.py",
         ".harness/bin/githook.py",
         ".harness/core/pre-pr/FINAL-PRE-PR-GATE.md",
@@ -1106,6 +1114,16 @@ def cmd_doctor(args):
             if absent and re.search(r'^kind:\s*"?brownfield', text, re.M):
                 warnings.append((f"No command recorded for: {', '.join(absent)}. The Validator cannot run what is not listed.",
                                  f"add it under `checks:` in {PROJECT_FILE}, or `gantry inspect --write` after adding the tooling"))
+
+        # Whether anything uses the application while it runs.
+        if described.is_file():
+            run = described.read_text(encoding="utf-8")
+            if not re.search(r"^run:\s*$", run, re.M):
+                notes.append((f"{PROJECT_FILE} has no `run:` block: no gate uses the running application, reviewers only read the code.",
+                              "for an HTTP application, add how it is started (the block is described at the top of .harness/bin/live.py)"))
+            elif not re.search(r"^  confirmed:\s*[\"']?true", run, re.M):
+                warnings.append((f"The `run:` block of {PROJECT_FILE} is not confirmed, so the Probe gate does not run.",
+                                 "read its commands, correct them, set `confirmed: true`, then try it with `python3 .harness/bin/live.py check`"))
 
         # What reviewers read first.
         if not (project / "docs/conventions.md").is_file():

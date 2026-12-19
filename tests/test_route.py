@@ -500,6 +500,47 @@ with tempfile.TemporaryDirectory() as tmp:
 
 assert "SECURITY:" in run("vocabulary").stdout
 
+# The Probe gate runs where the application can be started for it: a behavior change behind a backend, outside DIRECT,
+# in a project that says how it runs. Otherwise the plan says that nobody used the application.
+behavior = [{"dimension": "BEHAVIORAL", "evidence": "x"}]
+probe = lambda *args, **more: route.required_gates(*args, **more)["probe"]
+assert probe("IMPLEMENTATION", ["BACKEND"], behavior, "SPEC", True, runnable=True)[0] == "REQUIRED"
+assert probe("IMPLEMENTATION", ["FULL_STACK"], behavior, "DESIGN", False, runnable=True)[0] == "REQUIRED"
+state, reason, _ = probe("IMPLEMENTATION", ["BACKEND"], behavior, "SPEC", True)
+assert state == "NOT_TRIGGERED" and reason.startswith("Nobody used the running application"), reason
+assert probe("IMPLEMENTATION", ["BACKEND"], behavior, "DIRECT", True, runnable=True)[0] == "NOT_TRIGGERED"
+assert probe("IMPLEMENTATION", ["BACKEND"], [{"dimension": "SECURITY", "evidence": "x"}], "SPEC", True, runnable=True)[0] == "NOT_TRIGGERED"
+assert probe("IMPLEMENTATION", ["FRONTEND"], behavior, "SPEC", True, runnable=True)[0] == "NOT_APPLICABLE"
+assert probe("IMPLEMENTATION", ["BACKEND", "TEST_ONLY"], behavior, "SPEC", True, runnable=True)[0] == "NOT_APPLICABLE"
+assert probe("DISCOVERY", ["BACKEND"], behavior, "NONE", True, runnable=True)[0] == "NOT_APPLICABLE"
+states = {agent: state for agent, (state, _, _) in route.required_gates("IMPLEMENTATION", ["BACKEND"], behavior, "DESIGN", False, runnable=True).items()}
+deps = route.dependencies(states)
+assert set(deps["probe"]) == {"backend-code-review", "qa"} and "probe" in deps["detail-analyst"] and "probe" in deps["reviewer"], deps
+# Only a runtime with a program that starts the application routes it, and a plan written before the gate existed is still valid.
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    git(project, "init", "-q", "-b", "main")
+    (project / ".harness").mkdir()
+    (project / ".harness/project.yaml").write_text('run:\n  confirmed: true\n  command: "serve {port}"\n')
+    (project / "app.py").write_text("a = 1\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "base")
+    (project / "app.py").write_text("a = 2\n")
+    planned = lambda runtime: run("plan", "--runtime", runtime, "--work-mode", "IMPLEMENTATION", "--scope", "BACKEND",
+                                  "--trigger", "DATA_INTEGRITY=x", cwd=project).stdout
+    required = lambda runtime: [line.split()[1] for line in planned(runtime).splitlines() if line.strip().startswith("REQUIRED")]
+    assert "probe" in required("claude") and "probe" not in required("codex")
+    plan_path = project / ".harness/runtime/claude/routing-plan.yaml"
+    (project / ".harness/project.yaml").write_text('run:\n  confirmed: false\n  command: "serve {port}"\n')
+    git(project, "commit", "-q", "-am", "not confirmed")
+    planned("claude")
+    old = route.parse(plan_path.read_text())
+    assert [e["applicability"] for e in old["agents"] if e["agent"] == "probe"] == ["NOT_TRIGGERED"] and not route.validate(old)
+    old["agents"] = [e for e in old["agents"] if e["agent"] != "probe"]
+    del old["runnable"]
+    old["plan_digest"] = route.digest_of(old)
+    assert not route.validate(old), route.validate(old)
+
 # The guardrail table in the README is the one the router prints.
 table = run("guardrails").stdout.strip()
 assert all(phase in table for phase in ("ANY", "SPECIFY", "BUILD", "REVIEW", "RELEASE", "OPERATE")), table

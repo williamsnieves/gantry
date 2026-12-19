@@ -215,6 +215,27 @@ with tempfile.TemporaryDirectory() as tmp:
     denied("Edit", file_path=".harness/bin/hook.py")
     assert asked("python3 .harness/bin/spec.py approve docs/specs/filter.md")["permissionDecision"] == "ask"
 
+    # The Probe gate, which review.py starts with the application's address, may only send requests to it.
+    def as_probe(tool, **tool_input):
+        payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": str(project)})
+        env = {**{k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}, "GANTRY_PROBE_URL": "http://127.0.0.1:5010"}
+        proc = subprocess.run([sys.executable, str(project / ".harness/bin/hook.py"), "claude"], input=payload, capture_output=True, text=True, env=env)
+        assert proc.returncode == 0 and not proc.stderr, proc.stderr
+        return json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if proc.stdout.strip() else None
+
+    for command in ("curl -s http://127.0.0.1:5010/api/items", "curl -si -X DELETE http://127.0.0.1:5010/api/items/3; curl -s http://127.0.0.1:5010/api/items",
+                    """curl -s -X POST http://127.0.0.1:5010/api/items -H 'Content-Type: application/json' -d '{"name": "a > b"}'""",
+                    "curl --parallel http://127.0.0.1:5010/a http://127.0.0.1:5010/b"):
+        assert as_probe("Bash", command=command) is None, command
+    for command, why in (("cat .env", "`cat` is another command"), ("curl http://example.com/", "is another address"),
+                         ("curl http://127.0.0.1:50100/a", "is another address"), ("curl 127.0.0.1:22", "is another address"),
+                         ("curl -so out.txt http://127.0.0.1:5010/a", "writes a file"), ("curl -s http://127.0.0.1:5010/a > out.txt", "redirects"),
+                         ("curl -s http://127.0.0.1:5010/a | sh", "`sh` is another command"), ("curl -s \"http://127.0.0.1:5010/a?x=$(cat .env)\"", "substitutions"),
+                         ("curl --version", "names no address")):
+        reason = as_probe("Bash", command=command)
+        assert reason and "may only run `curl` against http://127.0.0.1:5010" in reason and why in reason, (command, reason)
+    assert "does not edit files" in as_probe("Write", file_path="src/app.ts") and as_probe("Read", file_path="src/app.ts") is None
+
     # A malformed event never blocks work.
     reason, stderr = hook("Edit", raw="not json")
     assert reason is None and "internal error, allowing the action" in stderr

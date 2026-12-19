@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import live  # noqa: E402
 import scan  # noqa: E402
 
 PLAN_VERSION = "2.1.0"
@@ -42,15 +43,22 @@ AGENTS = (
     "frontend-code-review",
     "frontend-architecture-review",
     "qa",
+    "probe",
     "performance",
     "security",
     "infrastructure",
     "detail-analyst",
     "reviewer",
 )
-SPECIALISTS = AGENTS[1:9]
+SPECIALISTS = AGENTS[1:10]
+# The gate that uses the running application. It is the only one that needs something started for it, so it runs only
+# where a program does that (review.py, on these runtimes) and the project says how; a plan written before it existed
+# does not list it.
+PROBE = "probe"
+PROBE_RUNTIMES = ("claude",)
+PROBE_TRIGGERS = ("BEHAVIORAL", "DATA_INTEGRITY", "MIGRATION", "COMPATIBILITY", "USER_IMPACT")
 # Gates whose answer depends on the code and the accepted behavior, not on how the design is written down.
-JUDGE_CODE = ("backend-code-review", "frontend-code-review", "qa", "performance", "security")
+JUDGE_CODE = ("backend-code-review", "frontend-code-review", "qa", "probe", "performance", "security")
 ARCHITECTURE_REVIEWS = ("backend-architecture-review", "frontend-architecture-review")
 # Gates that keep a passing result after an edit to what they do not judge. Decided from the paths and the sections that
 # were edited, never from what anyone says about the edit. The gates that read everything are not here.
@@ -269,6 +277,11 @@ GUARDRAILS = (
     ("build", "a mistake this project already made is looked for where it was made",
      "a rule in docs/learned.md adds its risk trigger to the routing plan of any change that touches its paths, "
      "and the routed gate reads the lesson; the final gate carries a condition when a change edits the rules", "an agent's edit of the rules is denied (not in the lean profile), and `learn.py add` asks the person to confirm"),
+    ("review", "a change of behavior is used while it runs, not only read, when the project says how its application is started",
+     "the Probe gate is required for a SPEC or DESIGN change with a behavior or data risk once a person confirmed the `run:` block of "
+     ".harness/project.yaml; `review.py` starts the application with temporary data, records every request, and gives the gate no "
+     "result when it made none; without the block the final gate notes that nobody used the application",
+     "the gate can only run `curl` against the address it was given"),
     ("review", "a reviewer reports and does not fix; a report is what the reviewer wrote",
      "the final gate rejects a report changed after its result was recorded",
      "a reviewer can write only its own report, and nobody else can write it"),
@@ -305,7 +318,7 @@ GUARDRAILS = (
 # always there). Quality is judged on every change; the security scan runs on every change; the specialists for
 # security, performance and scalability run when the change's risk calls for them. The final gate says which did.
 PILLARS = (
-    ("quality", ("validator", "backend-code-review", "frontend-code-review", "qa", "detail-analyst", "reviewer"), ()),
+    ("quality", ("validator", "backend-code-review", "frontend-code-review", "qa", "probe", "detail-analyst", "reviewer"), ()),
     ("security", ("security",), ("SECURITY",)),
     ("performance", ("performance",), ("PERFORMANCE",)),
     ("scalability", ("performance", "infrastructure"), ("PERFORMANCE", "INFRASTRUCTURE")),
@@ -441,6 +454,9 @@ def route(work_mode: str, scopes: list[str], triggers: list[dict]) -> dict[str, 
     else:
         out["qa"] = ("NOT_TRIGGERED", "No behavioral, data-integrity, migration, compatibility or user-impact trigger.", "")
 
+    # Probe: decided in `required_gates`, which knows the lane and whether the application can be started.
+    out[PROBE] = ("NOT_TRIGGERED", "Nothing starts the application for this change.", "")
+
     # Performance
     if "PERFORMANCE" in dims:
         state = "CONDITIONAL" if no_code else "REQUIRED"
@@ -486,6 +502,8 @@ def dependencies(states: dict[str, str]) -> dict[str, list[str]]:
     deps: dict[str, list[str]] = {a: [] for a in AGENTS}
     for agent in specialists:
         deps[agent] = ["validator"] if "validator" in required else []
+    if PROBE in specialists:  # code that a specialist sends back is not worth starting
+        deps[PROBE] = [a for a in specialists if a != PROBE] or deps[PROBE]
     deps["detail-analyst"] = specialists or (["validator"] if "validator" in required else [])
     deps["reviewer"] = [a for a in required if a != "reviewer"]
     return deps
@@ -807,13 +825,31 @@ def irreversible(root: Path, paths: list[str], triggers: list[dict]) -> list[str
     return found
 
 
-def required_gates(work_mode: str, scopes: list[str], triggers: list[dict], lane_name: str, checks_passed: bool) -> dict[str, tuple[str, str, str]]:
+def probing(work_mode: str, scopes: list[str], triggers: list[dict], lane_name: str, runnable: bool) -> tuple[str, str, str]:
+    """Whether the change is used while it runs: a change of behavior behind an HTTP interface, in a project that says
+    how it is started, on a runtime where a program starts it."""
+    dims = sorted({t["dimension"] for t in triggers} & set(PROBE_TRIGGERS))
+    scope_set = set(scopes)
+    if work_mode not in IMPLEMENTING or scope_set <= {"DOCUMENTATION", "REQUIREMENTS"} or "TEST_ONLY" in scope_set \
+            or not scope_set & {"BACKEND", "FULL_STACK"}:
+        return "NOT_APPLICABLE", "No backend behavior was implemented in this change.", ""
+    if lane_name not in ("SPEC", "DESIGN") or not dims:
+        return "NOT_TRIGGERED", "No behavioral, data-integrity, migration, compatibility or user-impact risk in a SPEC or DESIGN change.", ""
+    if not runnable:
+        return "NOT_TRIGGERED", ("Nobody used the running application: .harness/project.yaml has no confirmed `run:` block, "
+                                 "or this runtime has no program that starts it."), ""
+    return "REQUIRED", "Behavior changed: the application is started and used from outside.", "+".join(dims)
+
+
+def required_gates(work_mode: str, scopes: list[str], triggers: list[dict], lane_name: str, checks_passed: bool,
+                   runnable: bool = False) -> dict[str, tuple[str, str, str]]:
     """The routing rules, and then less of them for a change that can be taken back.
 
     Outside the DESIGN lane every gate that judges the code or a declared risk still runs. What goes is the
     second look at what something else already answers for.
     """
     out = route(work_mode, scopes, triggers)
+    out[PROBE] = probing(work_mode, scopes, triggers, lane_name, runnable)
     if lane_name in ("DESIGN", "NONE"):
         return out
     if out["validator"][0] == "REQUIRED" and checks_passed:
@@ -945,7 +981,8 @@ def build_plan(args: argparse.Namespace, root: Path) -> dict:
     undo, hard = parse_undo(args.undo), irreversible(root, paths, triggers) + found_hard_to_undo(root, args.runtime)
     lane_name = lane(work_mode, triggers, undo, hard)[0]
     checks_passed = every_check_passes(root, identity)
-    decisions = required_gates(work_mode, scopes, triggers, lane_name, checks_passed)
+    runnable = args.runtime in PROBE_RUNTIMES and live.confirmed(root)
+    decisions = required_gates(work_mode, scopes, triggers, lane_name, checks_passed, runnable)
     states = {agent: decisions[agent][0] for agent in AGENTS}
     deps = dependencies(states)
     plan = {
@@ -960,6 +997,7 @@ def build_plan(args: argparse.Namespace, root: Path) -> dict:
         "undo": undo,
         "hard_to_undo": hard,
         "checks_passed": checks_passed,
+        "runnable": runnable,
         "dismissed_signals": dismissed,
         "accepted_behavior_sources": list(args.behavior_source or []),
         "existing_gate_results": [],
@@ -1003,10 +1041,12 @@ def validate(plan: dict) -> list[str]:
             problems.append(f"lane is {plan.get('lane')!r} but the work mode and triggers give {expected_lane}")
     agents = plan.get("agents") or []
     listed = [entry.get("agent") for entry in agents if isinstance(entry, dict)]
-    if listed != list(AGENTS):
+    # A plan written before the Probe gate existed does not list it, and is still a plan.
+    if [name for name in listed if name != PROBE] != [name for name in AGENTS if name != PROBE] or listed.count(PROBE) > 1:
         problems.append("agents must list every harness agent exactly once, in order")
     elif not problems:
-        expected = required_gates(plan["work_mode"], plan["scopes"], triggers, plan["lane"], bool(plan.get("checks_passed")))
+        expected = required_gates(plan["work_mode"], plan["scopes"], triggers, plan["lane"], bool(plan.get("checks_passed")),
+                                  bool(plan.get("runnable")))
         for entry in agents:
             if entry.get("model_tier") != tier(entry["agent"], plan.get("lane", "")):
                 problems.append(f"{entry['agent']} has model tier {entry.get('model_tier')!r} but the lane gives "
@@ -1314,7 +1354,7 @@ def remember(root: Path, runtime: str, event: dict, report: Path | None = None) 
 def next_step(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
     """What to do after the results recorded so far: ("RUN", agents, []), ("STOP", rejecting, not run) or ("READY", [], []).
 
-    Gates run in stages: Validator, the specialists, Detail Analyst, Reviewer.
+    Gates run in stages: Validator, the specialists, Probe, Detail Analyst, Reviewer.
     A stage that ends with a gate demanding changes stops the review, because
     the later stages would judge a change that has to be edited anyway.
     """
@@ -1331,7 +1371,8 @@ def next_step(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
     current = {a: r["decision"] for a, r in gates.items() if r.get("change_identity") == identity["value"]}
     groups = [
         [a for a in required if a == "validator"],
-        [a for a in required if a in SPECIALISTS],
+        [a for a in required if a in SPECIALISTS and a != PROBE],
+        [a for a in required if a == PROBE],  # an application is started for it, so not for code that is sent back
         [a for a in required if a == "detail-analyst"],
         [a for a in required if a == "reviewer"],
     ]
@@ -1650,6 +1691,8 @@ def notes(root: Path, runtime: str) -> list[str]:
               for source in plan.get("accepted_behavior_sources") or [] if edited_since_approval(root, source)]
     lines += [f"risk accepted by a person: {a['risk']} ({a['agent']})"
               for a in load_state(root, runtime).get("accepted_risks", []) if a["risk"] in gates.get(a["agent"], {}).get("risks", [])]
+    lines += [entry["reason"] for entry in plan["agents"]
+              if entry["agent"] == PROBE and entry["applicability"] == "NOT_TRIGGERED" and entry["reason"].startswith("Nobody used")]
     for entry in plan["agents"]:
         kept = gates.get(entry["agent"], {}).get("carried_forward") if entry["applicability"] == "REQUIRED" else None
         if kept:

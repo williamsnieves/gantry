@@ -417,10 +417,60 @@ def detect(project: Path) -> dict:
     }
 
 
+RUN_HEADER = """# How the application is started for the Probe gate, which uses it while it runs. {port} is the port it must
+# listen on; {data} is a directory that is empty at the start and deleted at the end: point the database at it.
+# Nothing here is run until a person has read the commands and set `confirmed: true`.
+"""
+
+
+def run_proposal(root: Path, description: dict) -> dict | None:
+    """A guess at how the project's HTTP application is started, for a person to correct and confirm. None when there is no sign of one."""
+    managers = description.get("package_managers") or []
+    package = manifest_of(root / "package.json")
+    scripts = package.get("scripts") if isinstance(package.get("scripts"), dict) else {}
+    if "start" in scripts:
+        manager = next((name for name in ("pnpm", "yarn", "bun") if name in managers), "npm")
+        return {"command": f"{manager} start", "ready": "/", "env": {"PORT": "{port}"}, "source": "start script in package.json"}
+    for name in ("README.md", "Makefile", "Procfile", "Dockerfile", "pyproject.toml"):
+        served = re.search(r"\buvicorn\s+([\w.]+:\w+)", read(root / name))
+        if served:
+            prefix = "uv run " if "uv" in managers else "poetry run " if "poetry" in managers else ""
+            return {"command": f"{prefix}uvicorn {served.group(1)} --port {{port}}", "ready": "/", "env": {}, "source": f"uvicorn in {name}"}
+    if (root / "go.mod").is_file() and (root / "main.go").is_file():
+        return {"command": "go run .", "ready": "/", "env": {"PORT": "{port}"}, "source": "main.go"}
+    return None
+
+
+def render_run(proposal: dict) -> str:
+    lines = [RUN_HEADER.rstrip("\n"), "run:", "  confirmed: false", f"  command: {quote(proposal['command'])}  # {proposal['source']}",
+             f"  ready: {quote(proposal['ready'])}"]
+    if proposal["env"]:
+        lines.append("  env:")
+        lines += [f"    {name}: {quote(value)}" for name, value in proposal["env"].items()]
+    return "\n".join(lines) + "\n"
+
+
+def run_block(text: str) -> str:
+    """The `run:` block of a saved `.harness/project.yaml` with the comment above it, as written: a person owns it."""
+    lines, kept, inside = text.splitlines(), [], False
+    for index, line in enumerate(lines):
+        if line.rstrip() == "run:":
+            inside = True
+            start = index
+            while start > 0 and lines[start - 1].startswith("#") and lines[start - 1] in RUN_HEADER:
+                start -= 1
+            kept = lines[start:index + 1]
+        elif inside and (line.startswith((" ", "#")) or not line.strip()):
+            kept.append(line)
+        elif inside:
+            break
+    return "\n".join(kept).rstrip() + "\n" if kept else ""
+
+
 HEADER = """# Written by `gantry inspect --write` from the files of this project.
 # Agents read it; they do not edit it. Correct a command here yourself when
 # detection got it wrong, and rerun `gantry inspect --write` after changing
-# the project's tooling (your corrections are overwritten).
+# the project's tooling (your corrections are overwritten, except the `run:` block).
 """
 
 

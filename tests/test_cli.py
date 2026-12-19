@@ -245,6 +245,23 @@ out, _ = gantry("check", "--only", "lint", "--project", plain, expect=1)
 assert "check: lint       FAIL (exit 3)" in out, out
 assert "older than this command" in gantry("check", "--project", empty, expect=1)[0]
 
+# How the application is started is proposed, never assumed: nothing runs it until a person confirms, and what they wrote is kept.
+served = project("served", [("package.json", json.dumps({"name": "api", "scripts": {"start": "node server.js", "test": "node --test"}})),
+                            ("server.js", "require('http').createServer(() => {}).listen(process.env.PORT)\n")])
+gantry("install", "--runtime", "claude", "--project", served)
+out, _ = gantry("inspect", "--write", "--project", served)
+assert "run: proposed `npm start` (start script in package.json)" in out and "set `confirmed: true`" in out, out
+recorded = (served / ".harness/project.yaml").read_text()
+assert "run:\n  confirmed: false\n  command: \"npm start\"" in recorded and 'PORT: "{port}"' in recorded, recorded
+assert "The `run:` block of .harness/project.yaml is not confirmed" in gantry("doctor", "--project", served)[0]
+mine = recorded.replace("confirmed: false", "confirmed: true").replace('"npm start"', '"node server.js"')
+(served / ".harness/project.yaml").write_text(mine)
+out, _ = gantry("inspect", "--write", "--project", served)
+assert "run: proposed" not in out and (served / ".harness/project.yaml").read_text() == mine
+out, _ = gantry("doctor", "--project", served)
+assert "is not confirmed" not in out and "has no `run:` block" not in out, out
+assert "has no `run:` block" in gantry("doctor", "--project", plain)[0]
+
 # Doctor says when what the installation recorded is no longer what the project is.
 grown = project("grown", [("README.md", "# App\n")])
 git = lambda *args: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=grown, check=True, capture_output=True)

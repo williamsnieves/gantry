@@ -14,6 +14,11 @@ Each gate is a separate process of the agent runtime that starts with the
 change, the specification and, the second time, its own earlier report and
 what was edited since. It cannot edit files; this program saves its report.
 
+The Probe gate uses the running application. This program starts it as
+`.harness/project.yaml` says (see live.py), gives the gate the address of a
+recorder in front of it, and stops it when the stage ends. The gate may only
+send requests to that address, and one that sent none has no result.
+
 It stops and gives control back when the checks fail, a gate does not pass, or
 a person has to decide. It never approves a design or accepts a risk. A gate
 that crashes, runs out of time or budget, or ends without a verdict has no
@@ -41,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check  # noqa: E402
+import live  # noqa: E402
 import mutate  # noqa: E402
 import route  # noqa: E402
 
@@ -51,6 +57,8 @@ MAX_TEXT = 40_000      # characters of one specification or report
 LISTS = ("conditions", "findings", "risks", "same_risk")
 MAPS = ("triggers", "hard_to_undo")
 VERDICT = re.compile(r"```json\s*\n(\{.*\})\s*\n```\Z", re.S)
+PROBE_COMMANDS = ("Bash(curl:*)",)
+PROBE_URL = "GANTRY_PROBE_URL"   # read by hook.py, which refuses anything but curl against it
 CHECK_COMMANDS = ("Bash(python3 .harness/bin/check.py)", "Bash(python3 .harness/bin/check.py status)")
 
 ANSWER = """# How to answer
@@ -147,6 +155,19 @@ def block(title: str, body: str) -> str:
     return f"<{title}>\n{body.strip()}\n</{title}>\n"
 
 
+PROBE = """The application is running at %(url)s, started for you from this version of the change. Its data is temporary and
+starts as the project's setup leaves it, so create what you need. You may run `curl` against that address and nothing else: no other
+command, no other host, no output to a file. Every request and its answer is recorded, and a report with no request behind it counts
+for nothing.
+
+Use it as its users would, and try to break what the specification promises and what the declared risks are about. Single calls
+that match the tests prove little. Go for what only shows across requests: create, delete, create again and use the old reference;
+an edit or a delete that arrives late; the same request twice; several at once (`curl --parallel`); an answer fed back as the next
+request; the second user's records reached with the first one's. In the report give, for each attempt, the requests in order, what
+came back and what should have. What breaks an acceptance criterion or loses or corrupts data is a finding; what the specification
+does not decide is a risk.
+"""
+
 REVIEWER_RISKS = """The gates recorded these risks, and a person has to accept each one:
 %s
 Often several are one risk in other words. Group those in `same_risk`, a list in your JSON block with one string per group, such as
@@ -155,7 +176,7 @@ fixing one settles the other. Put in `risks` only one that none of them reported
 """
 
 
-def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earlier: str | None) -> str:
+def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earlier: str | None, url: str | None = None) -> str:
     """Everything the lead used to look up and pass on, in one message."""
     gates = route.load_gates(root, runtime)
     identity = plan["change_identity"]["value"]
@@ -200,6 +221,8 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
         parts.append(block("edited-since-that-report", since or "(nothing in the files; the plan changed)"))
         parts.append("You judged an earlier version. Check that what you asked for is done and judge what was edited since; "
                      "keep what still holds without proving it again. Your report has to stand on its own.\n")
+    if agent == route.PROBE and url:
+        parts.append(PROBE % {"url": url})
     survivors = (mutate.load_result(root) or {}) if agent == "qa" and mutate.enabled(root) else {}
     if survivors.get("change") == identity and survivors.get("survived"):
         parts.append(block("mutants-the-tests-did-not-notice", "\n".join(mutate.describe(m) for m in survivors["survived"])))
@@ -284,11 +307,11 @@ def end(process: subprocess.Popen) -> None:
             process.kill()
 
 
-def launch_claude(root: Path, agent: str, prompt: str, model: str | None, limit: float, budget: float) -> dict:
+def launch_claude(root: Path, agent: str, prompt: str, model: str | None, limit: float, budget: float, url: str | None = None) -> dict:
     """One gate as its own Claude Code process. Returns {text, cost, turns} or raises ReviewError."""
     command = [
         "claude", "-p", "--agent", agent, "--output-format", "json",
-        "--allowedTools", "Read", "Grep", "Glob", *(CHECK_COMMANDS if agent == "validator" else ()),
+        "--allowedTools", "Read", "Grep", "Glob", *(CHECK_COMMANDS if agent == "validator" else ()), *(PROBE_COMMANDS if url else ()),
         "--disallowedTools", "Write", "Edit", "NotebookEdit", "Agent", "Task", "WebFetch", "WebSearch",
         "--permission-mode", "default",
         # The project's own configuration and hooks; no personal settings and no MCP servers.
@@ -297,7 +320,7 @@ def launch_claude(root: Path, agent: str, prompt: str, model: str | None, limit:
         *(("--model", model) if model else ()),
     ]
     # A gate lives for minutes. The hour-long cache a subscription gives to `claude -p` costs 60% more to write.
-    env = {"CLAUDE_CODE_PROMPT_CACHE_TTL": "5m", **os.environ}
+    env = {"CLAUDE_CODE_PROMPT_CACHE_TTL": "5m", **os.environ, **({PROBE_URL: url} if url else {})}
     try:
         process = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, encoding="utf-8", errors="replace", start_new_session=True)
@@ -450,23 +473,43 @@ class Review:
         judged = self.state.setdefault("judged", {})
         budget = min(self.args.max_usd_gate, left / len(agents))
 
-        prompts = {agent: prompt_for(self.root, self.runtime, agent, plan, tree, judged.get(agent)) for agent in agents}
+        running, down = None, None
+        if route.PROBE in agents:
+            say("starting the application for probe")
+            try:
+                running = live.start(self.root, self.folder / "artifacts")
+            except live.LiveError as error:
+                down = str(error)
+        address = {route.PROBE: running.url} if running else {}
+        prompts = {agent: prompt_for(self.root, self.runtime, agent, plan, tree, judged.get(agent), address.get(agent)) for agent in agents}
 
         def one(agent: str) -> tuple[str, dict, float]:
             started = time.monotonic()
+            if agent == route.PROBE and not running:  # that it does not start is what the builder has to hear
+                return agent, {"text": "", "cost": 0.0, "turns": None, "error": down}, 0.0
             try:
-                done = DRIVERS[self.runtime](self.root, agent, prompts[agent], models.get(agent) or self.args.model, self.args.timeout, budget)
+                done = DRIVERS[self.runtime](self.root, agent, prompts[agent], models.get(agent) or self.args.model, self.args.timeout, budget,
+                                             address.get(agent))
             except ReviewError as error:
                 done = {"text": "", "cost": 0.0, "turns": None, "error": str(error)}
+            if agent == route.PROBE and not done.get("error") and not running.requests:
+                done["error"] = "it sent no request to the application, so what it reports was not observed"
             return agent, done, time.monotonic() - started
 
         say(f"running {', '.join(agents)}")
-        with ThreadPoolExecutor(max_workers=len(agents)) as pool:
-            try:
-                results = list(pool.map(one, agents))
-            except BaseException:  # interrupted: leaving the pool waits for its threads, so end what they wait for
-                end_all()
-                raise
+        try:
+            with ThreadPoolExecutor(max_workers=len(agents)) as pool:
+                try:
+                    results = list(pool.map(one, agents))
+                except BaseException:  # interrupted: leaving the pool waits for its threads, so end what they wait for
+                    end_all()
+                    raise
+        finally:
+            if running:
+                requests = running.requests
+                running.close()
+                say(f"the application was stopped; probe sent it {requests} request(s), recorded in "
+                    f"{(self.folder / 'artifacts' / 'probe-requests.jsonl').relative_to(self.root)}")
         edited = route.change_identity(self.root)[0]["value"] != identity
         failed = []
         for agent, done, seconds in results:
