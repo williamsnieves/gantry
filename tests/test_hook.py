@@ -99,6 +99,27 @@ with tempfile.TemporaryDirectory() as tmp:
     allowed("Write", file_path="vitest.config.ts")
     allowed("Write", file_path=".github/workflows/release.yml")
 
+    # A shell command that plainly writes a protected file is refused like the edit; reading one, or writing elsewhere, is not.
+    for command in ("echo 'checks: []' > .harness/project.yaml", "cat notes | tee -a .harness/bin/route.py", "rm -rf .harness/bin",
+                    "rm -rf .harness", "sed -i '' 's/a/b/' eslint.config.js", "cp /tmp/models.yaml .harness/models.yaml",
+                    "cd . && FORCE=1 mv other.json .harness/runtime/claude/gates.json", f"echo ok >> {qa_report}",
+                    "rm -rf .github/workflows", "perl -pi -e 's/a/b/' .claude/agents/qa.md"):
+        denied("Bash", command=command)
+    for command in ("python3 .harness/bin/route.py ready --runtime claude > out.txt 2>&1", "cp .harness/project.yaml /tmp/copy.yaml",
+                    "cat .harness/project.yaml | tee /tmp/copy.yaml", "sed -n 1,5p eslint.config.js", "echo 'a > .harness/bin/route.py'",
+                    "echo x > vitest.config.ts", "rm -rf node_modules dist", "npm test 2>/dev/null"):
+        allowed("Bash", command=command)
+    payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "agent_type": "qa",
+                          "tool_input": {"command": f"cat notes.md > {qa_report}"}, "cwd": str(project)})
+    assert hook("Bash", raw=payload)[0] is None  # a reviewer may write its own report this way too
+    # What the hook does not read, the final gate names: an installed file that is no longer what the installer wrote.
+    (project / ".harness/bin/scan.py").write_text((project / ".harness/bin/scan.py").read_text() + "# edited\n")
+    edits = subprocess.run([sys.executable, "-c", "import json, sys; sys.path.insert(0, '.harness/bin'); import route; from pathlib import Path; "
+                            "print(json.dumps(route.harness_edits(Path('.').resolve(), ['.harness/bin/scan.py', '.harness/bin/route.py', 'src/app.ts'])))"],
+                           cwd=project, capture_output=True, text=True, check=True).stdout
+    assert json.loads(edits) == [".harness/bin/scan.py"], edits
+    git(project, "checkout", "--", ".harness/bin/scan.py")
+
     # A commit or a push is refused while the change adds a secret, in every profile.
     leaked = "gh" + "p_" + "a1B2" * 9
     (project / "src/app.ts").write_text(f'export const a = 2;\nconst token = "{leaked}";\n')

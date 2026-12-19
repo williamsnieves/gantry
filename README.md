@@ -419,8 +419,8 @@ A guardrail is something the harness guarantees whatever the agent decides. None
 ```text
 ANY
   the harness's files and routing state are not edited by the agent
-    every runtime: the final gate rejects a routing plan or a report that was changed by hand
-    with hooks: the edit is denied
+    every runtime: the final gate rejects a routing plan or a report that was changed by hand, and carries a condition naming any harness file the change edits, however it was edited
+    with hooks: the edit is denied, and so is a shell command that plainly writes the file (a redirect, tee, rm, mv, cp, sed -i)
 SPECIFY
   how much is settled before building follows the risk, not the size
     every runtime: `route.py lane`; `route.py plan` computes the lane again from the change itself
@@ -445,7 +445,7 @@ BUILD
   code that needs a security reviewer gets one
     every runtime: a risky pattern in the added lines adds the SECURITY trigger to the routing plan, which routes the Security gate
   code that needs a performance reviewer gets one
-    every runtime: a query or request inside a loop, or a list read without a limit, in the added lines adds the PERFORMANCE trigger to the routing plan, which routes the Performance gate; `route.py plan --dismiss` drops it with a written reason
+    every runtime: a query or request inside a loop, or a list read without a limit, in the added lines adds the PERFORMANCE trigger to the routing plan, which routes the Performance gate; `route.py plan --dismiss` drops it with a written reason, which the final gate carries as a condition for a person
   the tests of a change would notice if its lines were wrong, when the project turned mutation testing on
     every runtime: `mutate.py` changes each added line and runs the project's tests; the final gate carries a condition for every change the tests did not notice, and for a version that was not mutated; it blocks while a mutant is left in the code
   a mistake this project already made is looked for where it was made
@@ -478,7 +478,7 @@ RELEASE
     every runtime: `route.py ready` writes a receipt named after the change's digest, committed with the change; `route.py verify`, run in CI, fails when the pull request's content has none
   a change that moves data, schema or infrastructure ships with a written rollout: order, verification, undo
     every runtime: `release.py check` blocks without a `## Rollout` section in the specification
-    with hooks: `gh pr merge` is denied while it blocks (not in the lean profile)
+    with hooks: `gh pr merge`, and `git merge` into the main branch, are denied while it blocks (not in the lean profile)
   a change users will notice is in the changelog, when the project keeps one
     every runtime: `release.py check` carries a condition
 OPERATE
@@ -486,9 +486,9 @@ OPERATE
     every runtime: `release.py record` appends to docs/releases.md; nothing forces it to be run
 ```
 
-The security scan (`python3 .harness/bin/scan.py`) reads only the lines the change adds. A credential in a format a provider issues, or a private key, blocks the final gate; a line marked `gantry:allow` becomes a condition a person confirms. A value that may be a credential is a condition. A risky code pattern (dynamic code execution, unescaped markup, queries or shell commands built from strings, unsafe deserialization, disabled TLS verification, weak hashes, wildcard CORS) is not a verdict: it adds the `SECURITY` trigger, so the Security gate, which works from STRIDE, the OWASP Top 10, the CWE Top 25 and OWASP ASVS, reviews the change. In Terraform files (`.tf`, `.tfvars`) the risky settings are an inbound network rule open to any address, public storage, a permission for any action or any principal, encryption turned off, and a database reachable from the internet; an outbound rule to anywhere is not reported. A Terraform state file in a change is a condition, because state holds every managed secret in plain text. The same scan reads added lines of runtime code for a query or request inside a loop and for a list read without a limit; either adds the `PERFORMANCE` trigger, so the Performance gate reviews the change.
+The security scan (`python3 .harness/bin/scan.py`) reads only the lines the change adds. A credential in a format a provider issues, or a private key, blocks the final gate; a line marked `gantry:allow` becomes a condition a person confirms. A value that may be a credential is a condition. One the file already held before the change (a fixture token used in one more test) is not asked about again. A risky code pattern (dynamic code execution, unescaped markup, queries or shell commands built from strings, unsafe deserialization, disabled TLS verification, weak hashes, wildcard CORS) is not a verdict: it adds the `SECURITY` trigger, so the Security gate, which works from STRIDE, the OWASP Top 10, the CWE Top 25 and OWASP ASVS, reviews the change. In Terraform files (`.tf`, `.tfvars`) the risky settings are an inbound network rule open to any address, public storage, a permission for any action or any principal, encryption turned off, and a database reachable from the internet; an outbound rule to anywhere is not reported. A Terraform state file in a change is a condition, because state holds every managed secret in plain text. The same scan reads added lines of runtime code for a query or request inside a loop and for a list read without a limit; either adds the `PERFORMANCE` trigger, so the Performance gate reviews the change.
 
-"Every runtime" is what holds on any tool, because the router computes it. "With hooks" is what a runtime with command hooks adds by refusing the action when it is attempted; today that is Claude Code. A hook is a first barrier, not a boundary: a shell command can still write a file, which is why each guardrail also has a check at the final gate.
+"Every runtime" is what holds on any tool, because the router computes it. "With hooks" is what a runtime with command hooks adds by refusing the action when it is attempted; today that is Claude Code. A hook is a first barrier, not a boundary: it reads the plain ways a shell command writes a file, and a script or a variable can still do it, which is why each guardrail also has a check at the final gate.
 
 ## The same result in any tool
 

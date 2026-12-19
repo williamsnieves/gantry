@@ -229,7 +229,9 @@ READY = ("PRE_PR_PASS", "PRE_PR_PASS_WITH_CONDITIONS")
 # what a runtime with command hooks adds). `route.py guardrails` prints this table.
 GUARDRAILS = (
     ("any", "the harness's files and routing state are not edited by the agent",
-     "the final gate rejects a routing plan or a report that was changed by hand", "the edit is denied"),
+     "the final gate rejects a routing plan or a report that was changed by hand, and carries a condition naming any "
+     "harness file the change edits, however it was edited",
+     "the edit is denied, and so is a shell command that plainly writes the file (a redirect, tee, rm, mv, cp, sed -i)"),
     ("specify", "how much is settled before building follows the risk, not the size",
      "`route.py lane`; `route.py plan` computes the lane again from the change itself", ""),
     ("specify", "a risky change is treated as hard to undo unless someone says in writing how it is undone",
@@ -258,7 +260,8 @@ GUARDRAILS = (
      "a risky pattern in the added lines adds the SECURITY trigger to the routing plan, which routes the Security gate", ""),
     ("build", "code that needs a performance reviewer gets one",
      "a query or request inside a loop, or a list read without a limit, in the added lines adds the PERFORMANCE trigger "
-     "to the routing plan, which routes the Performance gate; `route.py plan --dismiss` drops it with a written reason", ""),
+     "to the routing plan, which routes the Performance gate; `route.py plan --dismiss` drops it with a written reason, "
+     "which the final gate carries as a condition for a person", ""),
     ("build", "the tests of a change would notice if its lines were wrong, when the project turned mutation testing on",
      "`mutate.py` changes each added line and runs the project's tests; the final gate carries a condition for every change "
      "the tests did not notice, and for a version that was not mutated; it blocks while a mutant is left in the code", ""),
@@ -291,7 +294,7 @@ GUARDRAILS = (
      "`route.py verify`, run in CI, fails when the pull request's content has none", ""),
     ("release", "a change that moves data, schema or infrastructure ships with a written rollout: order, verification, undo",
      "`release.py check` blocks without a `## Rollout` section in the specification",
-     "`gh pr merge` is denied while it blocks (not in the lean profile)"),
+     "`gh pr merge`, and `git merge` into the main branch, are denied while it blocks (not in the lean profile)"),
     ("release", "a change users will notice is in the changelog, when the project keeps one",
      "`release.py check` carries a condition", ""),
     ("operate", "what happened after shipping is written down, and a failure names the risk nobody declared",
@@ -308,7 +311,7 @@ PILLARS = (
 )
 # Rules the project learned from changes that went wrong: paths that add a risk trigger. See learn.py.
 LEARNED_FILE = "docs/learned.md"
-GENERATED_STATE = ("routing-plan.yaml", "gates.json", "mutation.json", "mutation-backup.json", "checks.json", "refactor.json", "review.json")
+GENERATED_STATE = ("routing-plan.yaml", "gates.json", "mutation.json", "mutation-backup.json", "checks.json", "refactor.json", "review.json", "release.json")
 QUALITY_CONFIG_NAMES = (
     ".eslintignore", ".prettierignore", "biome.json", "biome.jsonc", "ruff.toml", ".ruff.toml", ".flake8",
     "mypy.ini", ".pylintrc", "tox.ini", "pytest.ini", ".pre-commit-config.yaml", ".gitlab-ci.yml", "Jenkinsfile",
@@ -521,6 +524,44 @@ def fork_point(root: Path, head: str) -> str:
         if fork and fork != head:
             return fork
     return head
+
+
+def harness_edits(root: Path, paths: list[str]) -> list[str]:
+    """Harness files the change edits, by whatever route: an installed file that is no longer what the installer wrote,
+    or a harness file that was there before the change. A file the change creates is not an edit."""
+    try:
+        installed = json.loads((root / ".harness/install-state.json").read_text(encoding="utf-8")).get("managed_files") or {}
+    except (OSError, json.JSONDecodeError, AttributeError):
+        installed = {}
+    base = base_commit(root)
+    edited = []
+    for path in paths:
+        if path in installed:
+            file = root / path
+            if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != (installed[path] or {}).get("sha256"):
+                edited.append(path)
+        elif (protection(path) or ("", ""))[0] == "harness" and base and git(root, "cat-file", "-e", f"{base}:{path}") is not None:
+            edited.append(path)
+    return edited
+
+
+def identity_at(root: Path, ref: str) -> str | None:
+    """The identity `change_identity` gives the change on branch `ref` once it is committed, read from git: the
+    working tree may be on another branch."""
+    base = (git(root, "merge-base", "HEAD", ref) or "").strip()
+    names = git(root, "diff", "--name-only", base, ref) if base else None
+    if names is None:
+        return None
+    digest = hashlib.sha256()
+    for path in sorted(p for p in names.split("\n") if p and not is_harness_path(p)):
+        digest.update(path.encode() + b"\0")
+        try:
+            proc = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        digest.update(proc.stdout if proc.returncode == 0 else b"<deleted>")
+        digest.update(b"\0")
+    return "sha256:" + digest.hexdigest()[:16]
 
 
 def change_identity(root: Path, base: str | None = None) -> tuple[dict, list[str]]:
@@ -1550,6 +1591,13 @@ def readiness(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
     judged = sorted(p for p in paths if (protection(p) or ("", ""))[0] == "quality-config")
     if judged:
         conditions.append("the change edits the checks that judge it; a person must review: " + ", ".join(judged))
+    edited = harness_edits(root, paths)
+    if edited:
+        more = f" and {len(edited) - 4} more" if len(edited) > 4 else ""
+        conditions.append("the change edits the harness that judges it; a person must review: " + ", ".join(edited[:4]) + more)
+    for signal in plan.get("dismissed_signals") or []:
+        conditions.append(f"the {signal['dimension']} signal read from the changed files was dismissed, so the gate it routes "
+                          f"did not run; the reason given: {signal['reason']}; a person must agree")
     unspecified = missing_specification(plan, root)
     if unspecified:
         conditions.append(unspecified)

@@ -85,6 +85,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # What the project already contained is not the change's doing.
     (project / "src/legacy.ts").write_text(f"const old = eval(input);\nconst token = \"{GITHUB}\";\n")
     (project / "src/app.ts").write_text("export const a = 1;\n")
+    (project / "tests").mkdir()
+    (project / "tests/auth.test.ts").write_text("const token = \"fixture-token-0123456789\";\n")
     git(project, "init", "-q", "-b", "main")
     git(project, "add", "-A")
     git(project, "commit", "-q", "-m", "base")
@@ -138,6 +140,12 @@ with tempfile.TemporaryDirectory() as tmp:
     out = run("route.py", "ready", "--runtime", "claude", cwd=project)
     assert out.startswith("PRE_PR_PASS_WITH_CONDITIONS") and "marked `gantry:allow`" in out and "possible credential" in out, out
     (project / ".env").unlink()
+
+    # A value the file already held before the change is not asked about again: a fixture token used in one more test.
+    fixture = project / "tests/auth.test.ts"
+    fixture.write_text(fixture.read_text() + "const password = \"fixture-token-0123456789\";\nconst secret = \"another-value-0123456789\";\n")
+    assert [(f["path"], f["line"]) for f in found()["suspect"] if f["path"].startswith("tests/")] == [("tests/auth.test.ts", 3)], found()["suspect"]
+    git(project, "checkout", "--", "tests/auth.test.ts")
 
     # A risky pattern is a reason for the Security gate to look: it adds the trigger, and can be dismissed with a reason.
     (project / "src/app.ts").write_text(

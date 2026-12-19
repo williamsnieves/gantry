@@ -116,13 +116,31 @@ with tempfile.TemporaryDirectory() as tmp:
         return json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if proc.stdout.strip() else None
 
     assert hook("gh pr merge 12 --squash") is None
+    # A local merge into the main branch ships the change as well. From the branch of the change it is judged as it stands;
+    # from the main branch, by the last release check of the version the merged branch holds.
+    assert hook("git checkout main && git merge --no-ff feature") is None
+    assert hook("git merge main") is None and hook("git merge --abort") is None and hook("git merge-base main feature") is None
+    git(project, "add", "src", "docs", "CHANGELOG.md")
+    git(project, "commit", "-q", "-m", "titles")
+    git(project, "checkout", "-q", "main")
+    assert hook("git merge --no-ff -m 'wider titles' feature") is None
+    assert hook("git merge origin/main") is None  # the main branch catching up with its remote is not a change shipping
+    git(project, "checkout", "-q", "feature")
+    (project / "src/app.ts").write_text("export const a = 3;\n")
+    git(project, "commit", "-q", "-am", "edited after the release check")
+    git(project, "checkout", "-q", "main")
+    reason = hook("git merge feature")
+    assert reason and "has not passed on the version of the change that feature holds" in reason and "ask the user" in reason, reason
+    git(project, "checkout", "-q", "feature")
     spec.write_text(SPEC)
     review("MIGRATION")
     reason = hook("gh pr merge 12 --squash")
     assert reason and "RELEASE_BLOCKED" in reason and "ask the user" in reason, reason
+    reason = hook("git switch main && git merge feature")
+    assert reason and "merging feature into main" in reason and "RELEASE_BLOCKED" in reason, reason
     assert hook("gh pr view 12") is None
     (project / ".harness/harness.config.yaml").write_text("delivery_profile: lean\n")
-    assert hook("gh pr merge 12 --squash") is None
+    assert hook("gh pr merge 12 --squash") is None and hook("git checkout main && git merge feature") is None
 
     # The record of what happened after shipping.
     releases = project / "docs/releases.md"
