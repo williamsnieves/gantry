@@ -226,7 +226,7 @@ python3 .harness/bin/release.py record --outcome INCIDENT --change "#42" --note 
 
 `check` prints `RELEASE_READY`, `RELEASE_READY_WITH_CONDITIONS` or `RELEASE_BLOCKED`. It requires the Final Pre-PR Gate to pass, and adds what only matters when shipping: a migration, a release-only change, or a change with a `MIGRATION`, `INFRASTRUCTURE` or `DATA_INTEGRITY` trigger needs a `## Rollout` section in its specification (the order it is deployed in, how it is verified in production, how it is undone); a change users will notice carries a condition when the project keeps a changelog and the change does not touch it.
 
-`record` appends a line to `docs/releases.md`. A rollback or an incident says what happened and, with `--missed`, which risk nobody declared when the change was routed. The harness does not deploy and does not watch production: the record is written by whoever saw the outcome. It is the list of what got past the review.
+`check` ends with how the change leaves: through a pull request, or, in a repository with no remote, by a commit that carries the description and a local merge the user asks for. `record` appends a line to `docs/releases.md`; `--commit` commits it by itself when no pull request will carry it, and a change shipped while the check still carried conditions has them written in its line. A rollback or an incident says what happened and, with `--missed`, which risk nobody declared when the change was routed. The harness does not deploy and does not watch production: the record is written by whoever saw the outcome. It is the list of what got past the review.
 
 ## Checking in CI that what is merged was reviewed
 

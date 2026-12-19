@@ -145,7 +145,13 @@ with tempfile.TemporaryDirectory() as tmp:
     # The record of what happened after shipping.
     releases = project / "docs/releases.md"
     out = run("release.py", "record", "--outcome", "shipped", "--change", "#42 title width", cwd=project)
-    assert "recorded in docs/releases.md: SHIPPED" in out and "next:" not in out, out
+    assert "recorded in docs/releases.md: SHIPPED" in out and "next: commit docs/releases.md" in out, out
+    # What the release check left for a person to decide is part of what happened, and is said once.
+    assert "left open: from the review: lane DESIGN but no person approved" in out, out
+    assert "shipped with 1 condition(s) left to a person: from the review: lane DESIGN" in releases.read_text().splitlines()[-1]
+    out = run("release.py", "record", "--outcome", "shipped", "--change", "#42 again", cwd=project)
+    assert "left open" not in out and releases.read_text().splitlines()[-1].endswith("| #42 again | SHIPPED | verified in production |  |"), out
+    releases.write_text("\n".join(releases.read_text().splitlines()[:-1]) + "\n")
     run("release.py", "record", "--outcome", "INCIDENT", "--change", "#42", cwd=project, expect=2)
     run("release.py", "record", "--outcome", "SHIPPED", "--change", "#43", "--missed", "SECURITY", cwd=project, expect=2)
     run("release.py", "record", "--outcome", "INCIDENT", "--change", "#42", "--note", "x", "--missed", "RISKY", cwd=project, expect=2)
@@ -159,5 +165,28 @@ with tempfile.TemporaryDirectory() as tmp:
     assert lines[0] == "# Releases" and len([l for l in lines if l.startswith("| 20")]) == 3, lines
     assert lines[-2].endswith("| #42 / title width | INCIDENT | long titles were cut for one tenant | DATA_INTEGRITY |"), lines[-2]
     assert lines[-1].endswith("| #44 | ROLLED_BACK | migration locked the table |  |"), lines[-1]
+
+    # A repository with no remote has no pull request: the check says how the change leaves, and the record commits itself.
+    (project / ".harness/harness.config.yaml").unlink()
+    (project / ".gitignore").write_text(".harness/\n")
+    spec.write_text(SPEC + ROLLOUT)
+    review("MIGRATION")
+    out = check("RELEASE_READY_WITH_CONDITIONS")
+    assert "next: this repository has no remote, so no pull request will carry the change. Commit it (" in out, out
+    assert "Merge it into main only when the user asks" in out and "--commit`, which commits the record too" in out, out
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "wider titles")
+    out = check("RELEASE_READY_WITH_CONDITIONS")
+    assert "Its commit message carries what the change does" in out and "are not committed" not in out, out
+    out = run("release.py", "record", "--outcome", "SHIPPED", "--change", "wider titles", "--commit", cwd=project)
+    assert "committed docs/releases.md" in out and "left open:" in out, out
+    log = subprocess.run(["git", "log", "-1", "--format=%s", "--name-only"], cwd=project, capture_output=True, text=True).stdout.split()
+    assert log[-1] == "docs/releases.md" and "SHIPPED," in log, log
+    assert not subprocess.run(["git", "status", "--porcelain"], cwd=project, capture_output=True, text=True).stdout.strip()
+    # With a remote, the change leaves through a pull request, as before.
+    git(project, "remote", "add", "origin", str(project))
+    review("MIGRATION")  # the record is one more file of this branch
+    out = check("RELEASE_READY_WITH_CONDITIONS")
+    assert "next: put the conditions in the pull request" in out and "no remote" not in out, out
 
 print("RELEASE TESTS: PASS")
