@@ -7,6 +7,8 @@ description: Ship a reviewed change and close the loop on it. Use when the revie
 
 The review decided whether the change is right. This decides whether it can leave, and writes down what happened when it did. You do not deploy anything the user has not asked you to deploy.
 
+Use it whenever the user asks for the change to be merged, shipped, released or deployed, in whatever words: "merge it" starts at step 1 and ends at step 3, not at the merge.
+
 ## 1. Before it leaves
 
 ```bash
@@ -14,14 +16,19 @@ python3 .harness/bin/release.py check --runtime <runtime>
 ```
 
 - `RELEASE_BLOCKED`: resolve each blocker it lists. A missing rollout is written in the specification, in a `## Rollout` section: the order things are deployed in, how the change is verified in production, and how it is undone. Write only what the project's own files support (its CI, migrations and deployment configuration); ask the user for what they do not show. Editing the specification changes the change: rerun `harness-run` as its step 10 says.
-- `RELEASE_READY_WITH_CONDITIONS`: put every condition in the pull request description, unchanged. A condition is for a person to decide; do not resolve it by rewording it.
+- `RELEASE_READY_WITH_CONDITIONS`: every condition goes where the change is described, unchanged. A condition is for a person to decide; do not resolve it by rewording it.
 - `RELEASE_READY`: go on.
 
-The pull request description states what the change does, the conditions, the `pillar:` lines of `route.py ready` unchanged, and the rollout when there is one.
+Its `next:` line says which way the change leaves.
+
+- **With a remote**, through a pull request. Its description states what the change does, the conditions, the `pillar:` lines of `route.py ready` unchanged, and the rollout when there is one.
+- **With no remote**, there is no pull request, so the commit carries that same text: commit the whole change with it as the message, or amend the message when the change is already committed. Do not leave the description in a temporary file, and do not wait for a remote.
 
 ## 2. Merge and deploy
 
 Merging and deploying follow the project's own process. Do them only when the user asks, with the commands in `.harness/project.yaml` or the project's CI. Never skip a check to get a change out.
+
+With no remote, merging is `git merge` into the main branch, once the user asked for it. Run the release check on the branch of the change first: the merge is refused when the check did not pass on the version being merged. A change that edits anything after the check is checked again.
 
 ## 3. After it is out
 
@@ -32,6 +39,8 @@ python3 .harness/bin/release.py record --outcome SHIPPED --change "<pull request
 ```
 
 Record `SHIPPED` only for something you or the user saw working in production. If nobody has verified it, say so and record nothing.
+
+The record is a file of the project and has to be committed. With a remote it goes in a pull request. With no remote, add `--commit` and the command commits `docs/releases.md` by itself, on the branch the change was merged into. Conditions the release check still carried are written into the record's line and printed as `left open:`; tell the user which they are.
 
 ## 4. When it goes wrong
 
