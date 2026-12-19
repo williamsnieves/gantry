@@ -84,6 +84,31 @@ code, out = approve("filter.md", designed)
 assert code == 0 and "SPEC: APPROVED (docs/specs/filter.md)" in out, out
 recorded = json.loads((work / ".harness/runtime/approvals.json").read_text())
 assert recorded["docs/specs/filter.md"]["sha256"] == hashlib.sha256(designed.encode()).hexdigest(), recorded
+# The approval covers what was decided. Rewording the problem or closing a question leaves it standing, and is noted;
+# an edit anywhere else voids it. An approval recorded before sections were told apart covers the whole file.
+sys.path.insert(0, str(CHECKER.parent))
+import route  # noqa: E402
+spec_file = work / "docs/specs/filter.md"
+assert "unless it only touches ## Problem or ## Open questions" in out, out
+assert route.approved(work, "docs/specs/filter.md") and not route.edited_since_approval(work, "docs/specs/filter.md")
+problem = designed.split("## Problem\n", 1)[1].split("\n## ", 1)[0]
+questions = designed.split("## Open questions\n", 1)[1].split("\n## ", 1)[0]
+reworded = designed.replace(problem, "Said in other words.\n", 1).replace("## Open questions\n" + questions, "## Open questions\nNone, the user answered.\n", 1)
+assert reworded != designed
+spec_file.write_text(reworded)
+assert route.approved(work, "docs/specs/filter.md") and route.edited_since_approval(work, "docs/specs/filter.md")
+for heading in ("Behavior", "Out of scope", "Design", "Slices"):
+    body = designed.split(f"## {heading}\n", 1)[1]
+    spec_file.write_text(designed.replace(f"## {heading}\n" + body[:10], f"## {heading}\nOne more sentence. " + body[:10], 1))
+    assert spec_file.read_text() != designed and not route.approved(work, "docs/specs/filter.md"), heading
+spec_file.write_text(reworded + "\n## Rollout\nDeploy it on a Friday.\n")
+assert not route.approved(work, "docs/specs/filter.md")
+spec_file.write_text(reworded)
+approvals_file = work / ".harness/runtime/approvals.json"
+approvals_file.write_text(json.dumps({"docs/specs/filter.md": {"sha256": recorded["docs/specs/filter.md"]["sha256"], "lane": "DESIGN"}}))
+assert not route.approved(work, "docs/specs/filter.md")
+spec_file.write_text(designed)
+assert route.approved(work, "docs/specs/filter.md")
 outside = subprocess.run([sys.executable, str(CHECKER), "approve", "/etc/hosts", "--project", str(work)], capture_output=True, text=True)
 assert outside.returncode == 1 and "outside the project" in outside.stdout
 

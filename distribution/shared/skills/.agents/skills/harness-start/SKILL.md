@@ -28,7 +28,7 @@ A risky change is taken to be hard to undo until you say otherwise. Read the `HA
 
 - `DIRECT`: go to step 4.
 - `SPEC`: write the specification (step 3), show the user its acceptance criteria and its accepted risks, and continue. If they accept the risks, run `python3 .harness/bin/spec.py approve docs/specs/<short-name>.md --lane SPEC`; until they do, the final gate carries a condition.
-- `DESIGN`: write the specification with its `## Design`, show it to the user and wait for their approval before any code. When they approve, run `python3 .harness/bin/spec.py approve docs/specs/<short-name>.md`; never run it on your own judgement, and run it again if the specification changes.
+- `DESIGN`: write the specification with its `## Design`, show it to the user and wait for their approval before any code. When they approve, run `python3 .harness/bin/spec.py approve docs/specs/<short-name>.md`; never run it on your own judgement. The approval covers what the specification decides: rewording `## Problem` or closing an open question leaves it standing, and any other edit needs the user's approval again.
 - `NONE`: nothing is being built; answer or review instead.
 
 ## 3. Specify

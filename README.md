@@ -160,7 +160,7 @@ The lane comes from `python3 .harness/bin/route.py lane`, from the same risk tri
 
 What separates `SPEC` from `DESIGN` is whether the change can be taken back. `route.py vocabulary` lists what makes a change hard to undo: it changes who may do what, it rewrites existing data, the previous version would misread what the new one wrote, it breaks outside callers, it acts outside the system, or later work is built on it. Downloading data the person could already read is not on the list. The agent judges that and writes the `--undo` sentence, which the final gate prints for you. Three things it cannot argue with: a migration in the change that drops or rewrites stored data, a `SECURITY` change to files under names such as `auth` or `permissions`, and a reviewer that names the entry of the list that is true of the change. Any of them puts the change in `DESIGN`. A reviewer that only finds the sentence imprecise gets it corrected, and the lane stays.
 
-When the lane rises after the code was written, you are asked to approve the design, and the code reviews, QA, Performance and Security keep their results if only the design was added: what they judged is the same. One that the `DESIGN` lane runs on another model runs again.
+Your approval covers what the specification decides, which is every section except `## Problem` and `## Open questions`: rewording the problem or closing a question leaves it standing and is noted at the final gate, and any other edit asks for it again. When the lane rises after the code was written, you are asked to approve the design, and the code reviews, QA, Performance and Security keep their results if only the design was added: what they judged is the same. One that the `DESIGN` lane runs on another model runs again.
 
 The same rule makes a corrected sentence cheap. The router decides from the paths and sections that were edited, not from what the agent says about the edit: the code reviews, the architecture reviews, QA, Performance and Security keep their results when the edit is to a README, a changelog or a text file under `docs/`, or to a part of the specification they do not judge. Validator, Infrastructure, Detail Analyst and Reviewer always judge the new version. `docs/conventions.md` and `docs/learned.md` count as code: the change is judged by them.
 
@@ -429,7 +429,7 @@ SPECIFY
   a specification has its criteria, and each criterion is delivered by a slice
     every runtime: `spec.py check`
   a design is approved by a person
-    every runtime: the final gate carries a condition until `spec.py approve` was run on the current text
+    every runtime: the final gate carries a condition until `spec.py approve` was run on what the specification decides as it is now: every section but Problem and Open questions, whose edits it notes instead
     with hooks: `spec.py approve` asks the person to confirm; a reviewing agent cannot run it
 BUILD
   a failing check is fixed in the code, not by weakening the check
