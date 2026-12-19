@@ -76,7 +76,7 @@ An install prints a count of files per group; `--verbose` prints every file, and
 
 `upgrade` reinstalls what is there with the version of Gantry you are running. It keeps the runtimes, the scope, the profile and whether the hooks are registered, and never touches `.harness/project.yaml`, `.harness/models.yaml` or `docs/`. Before writing anything it lists every harness file you edited and stops; `--force` replaces them with the harness's version.
 
-`doctor` checks more than the files. It runs the router and the hook with `python3` as an agent would, and reports: an installation older than the CLI, a project that is not a git repository (the router identifies a change through git), check commands the Validator has no entry for, a missing or failing `docs/conventions.md`, and which model each runtime's gates run on. Each finding is followed by a `fix:` line. Errors exit non-zero; warnings and notes do not.
+`doctor` checks more than the files. It runs the router and the hook with `python3` as an agent would, and reports: an installation older than the CLI, a project that is not a git repository (the router identifies a change through git), check commands the Validator has no entry for, a missing or failing `docs/conventions.md`, and which model each runtime's gates run on. Each finding is followed by a `fix:` line. Errors exit non-zero; warnings and notes do not. It also says when what was recorded no longer describes the project: `.harness/project.yaml` written when there was almost no code, or missing a check the project has now; `docs/conventions.md` last changed when the code was less than half its size; and a Python linter that would read the harness's own scripts because nothing excludes `.harness`.
 
 Then:
 
