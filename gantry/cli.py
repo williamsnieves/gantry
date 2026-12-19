@@ -896,6 +896,47 @@ def models_by_runtime(project: Path) -> dict[str, dict[str, str]]:
             found.setdefault(section, {})[entry.group(1)] = entry.group(2)
     return found
 
+# Tools that read every Python file under the directory they are given, the harness's own scripts included.
+PYTHON_TREE_TOOLS = re.compile(r"\b(ruff|flake8|pylint|black)\b|\b(?:mypy|pyright)\b.*\s\.(?:\s|$)")
+PYTHON_TOOL_CONFIGS = ("pyproject.toml", "ruff.toml", ".ruff.toml", "setup.cfg", "mypy.ini", ".flake8", "tox.ini", "pyrightconfig.json")
+# Conventions are called old when the code has at least doubled, by at least this many files, since they were last changed.
+CONVENTIONS_GROWTH = 20
+
+
+def reads_the_harness(project: Path, text: str) -> list[str]:
+    """The Python tools among the recorded check commands that would read `.harness/bin`, when no configuration excludes it."""
+    commands = re.findall(r"^    command:\s*(.+)$", text, re.M)
+    tools = sorted({(m.group(1) or m.group(0).split()[0]) for command in commands for m in PYTHON_TREE_TOOLS.finditer(command)})
+    if not tools:
+        return []
+    for name in PYTHON_TOOL_CONFIGS:
+        try:
+            if ".harness" in (project / name).read_text(encoding="utf-8", errors="replace"):
+                return []
+        except OSError:
+            pass
+    return tools
+
+
+def source_files_at(project: Path, commit: str) -> int | None:
+    listed = git_out(project, "ls-tree", "-r", "--name-only", commit)
+    if listed is None:
+        return None
+    return sum(1 for name in listed.splitlines()
+               if Path(name).suffix.lower() in detect.LANGUAGES and not set(Path(name).parts) & detect.SKIP_DIRS)
+
+
+def conventions_outgrown(project: Path) -> tuple[int, int] | None:
+    """(source files when docs/conventions.md was last changed, source files now), when the code outgrew it."""
+    commit = (git_out(project, "log", "-1", "--format=%H", "--", "docs/conventions.md") or "").strip()
+    if not commit:
+        return None
+    then, now = source_files_at(project, commit), source_files_at(project, "HEAD")
+    if then is None or now is None or now < 2 * then or now - then < CONVENTIONS_GROWTH:
+        return None
+    return then, now
+
+
 def cmd_doctor(args):
     project = ensure_project(args.project)
     state = load_state(project)
@@ -1044,6 +1085,24 @@ def cmd_doctor(args):
         else:
             text = described.read_text(encoding="utf-8")
             absent = [check for check in detect.expected_checks(detect.recorded_languages(text)) if not re.search(rf"^  {check}:", text, re.M)]
+            # Is what was recorded still what the project is?
+            now = detect.detect(project)
+            found = [name for name in now["checks"] if not re.search(rf"^  {name}:", text, re.M)]
+            absent = [check for check in absent if check not in found]
+            if re.search(r'^kind:\s*"?greenfield', text, re.M) and now["kind"] == "brownfield":
+                warnings.append((f"{PROJECT_FILE} was written when the project had almost no code; it has {now['source_files']} source files now, "
+                                 "and its stack and check commands may not be the recorded ones.",
+                                 f"gantry inspect --write, then read `checks:` in {PROJECT_FILE} (it replaces commands edited by hand)"))
+            elif found:
+                listed = "; ".join(f"{name}: {now['checks'][name]['command']}" for name in found)
+                warnings.append((f"{PROJECT_FILE} records no command for {', '.join(found)}, and the project has one now ({listed}).",
+                                 f"add it under `checks:` in {PROJECT_FILE}, or `gantry inspect --write` (it replaces commands edited by hand)"))
+            tools = reads_the_harness(project, text)
+            if tools:
+                warnings.append((f"{', '.join(tools)} read every Python file they find, and nothing excludes the harness's own scripts in "
+                                 ".harness/: a check can fail on code that is not the project's.",
+                                 "exclude `.harness` in the tool's configuration, for example `extend-exclude = [\".harness\"]` under "
+                                 "`[tool.ruff]`, or `exclude = [\"^\\\\.harness/\"]` under `[tool.mypy]`"))
             if absent and re.search(r'^kind:\s*"?brownfield', text, re.M):
                 warnings.append((f"No command recorded for: {', '.join(absent)}. The Validator cannot run what is not listed.",
                                  f"add it under `checks:` in {PROJECT_FILE}, or `gantry inspect --write` after adding the tooling"))
@@ -1057,6 +1116,11 @@ def cmd_doctor(args):
             if code != 0:
                 warnings.append(("docs/conventions.md does not pass its check: " + "; ".join(line.strip() for line in out.splitlines()[1:4]),
                                  "python3 .harness/bin/conventions.py check"))
+        outgrown = conventions_outgrown(project)
+        if outgrown:
+            warnings.append((f"docs/conventions.md was last changed when the project had {outgrown[0]} source files; it has {outgrown[1]} now, "
+                             "and reviewers judge the code against it.",
+                             "read it against the code as it is, or run the harness-onboard skill to write it again"))
 
         # Which model runs the gates.
         mapped = models_by_runtime(project)

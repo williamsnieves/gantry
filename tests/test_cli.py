@@ -3,6 +3,7 @@ import builtins
 import contextlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -243,6 +244,45 @@ assert "CHECKS: PASS (passed: lint)" in gantry("check", "--status", "--project",
 out, _ = gantry("check", "--only", "lint", "--project", plain, expect=1)
 assert "check: lint       FAIL (exit 3)" in out, out
 assert "older than this command" in gantry("check", "--project", empty, expect=1)[0]
+
+# Doctor says when what the installation recorded is no longer what the project is.
+grown = project("grown", [("README.md", "# App\n")])
+git = lambda *args: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=grown, check=True, capture_output=True)
+gantry("install", "--runtime", "claude", "--project", grown)
+gantry("inspect", "--write", "--project", grown)
+assert "the runtime's agents directory" not in (grown / "AGENTS.md").read_text() and "`.claude/agents/`" in (grown / "AGENTS.md").read_text()
+(grown / "docs").mkdir()
+(grown / "docs/conventions.md").write_text("# Conventions\n")
+git("init", "-q", "-b", "main")
+git("add", "-A")
+git("commit", "-q", "-m", "onboarded")
+out, _ = gantry("doctor", "--project", grown)
+assert "almost no code" not in out and "read every Python file" not in out and "was last changed when" not in out, out
+# The project got its code and its tooling afterwards: the recorded stack, and the conventions, describe an empty project.
+(grown / "pyproject.toml").write_text("[project]\nname = \"app\"\ndependencies = [\"ruff\", \"pytest\"]\n")
+for index in range(24):
+    (grown / f"app/m{index}.py").parent.mkdir(exist_ok=True)
+    (grown / f"app/m{index}.py").write_text("x = 1\n")
+git("add", "-A")
+git("commit", "-q", "-m", "the product")
+out, _ = gantry("doctor", "--project", grown)
+assert "was written when the project had almost no code; it has 24 source files now" in out and "fix: gantry inspect --write" in out, out
+assert "docs/conventions.md was last changed when the project had 0 source files; it has 24 now" in out, out
+gantry("inspect", "--write", "--project", grown)
+out, _ = gantry("doctor", "--project", grown)
+assert "almost no code" not in out, out
+# A Python linter walks the whole tree, the harness's scripts included, until the project excludes them.
+assert "ruff read every Python file they find, and nothing excludes the harness's own scripts" in out and "extend-exclude" in out, out
+(grown / "pyproject.toml").write_text((grown / "pyproject.toml").read_text() + "[tool.ruff]\nextend-exclude = [\".harness\"]\n")
+assert "read every Python file" not in gantry("doctor", "--project", grown)[0]
+# Tooling added after the stack was recorded is named, with the command that was found.
+recorded = (grown / ".harness/project.yaml").read_text()
+(grown / ".harness/project.yaml").write_text(re.sub(r"  lint:\n(?:    .*\n)+", "", recorded))
+out, _ = gantry("doctor", "--project", grown)
+assert "records no command for lint, and the project has one now (lint: " in out and "No command recorded for: lint" not in out, out
+(grown / "docs/conventions.md").write_text("# Conventions\nRewritten.\n")
+git("commit", "-q", "-am", "conventions read again")
+assert "was last changed when" not in gantry("doctor", "--project", grown)[0]
 
 shutil.rmtree(tmp)
 print("CLI TESTS: PASS")
