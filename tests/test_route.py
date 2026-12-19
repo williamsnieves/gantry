@@ -131,6 +131,10 @@ with tempfile.TemporaryDirectory() as tmp:
     plan = yaml.safe_load(plan_file.read_text())
     assert plan["dismissed_signals"] == [{"dimension": "MIGRATION", "reason": "seed data for a test database only"}]
     assert {e["agent"]: e["applicability"] for e in plan["agents"]}["infrastructure"] == "NOT_TRIGGERED"
+    # Whoever builds the change can drop the signal, so the final gate puts the reason in front of a person.
+    out = run("ready", "--runtime", "claude", cwd=project, expect=1).stdout
+    assert "condition: the MIGRATION signal read from the changed files was dismissed" in out \
+        and "seed data for a test database only; a person must agree" in out, out
     run("plan", "--runtime", "claude", "--work-mode", "IMPLEMENTATION", "--scope", "BACKEND",
         "--dismiss", "INFRASTRUCTURE=nothing to dismiss", cwd=project, expect=2)
 
@@ -412,8 +416,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "receipt:" not in review() and not (project / ".harness/receipts").exists()
     out = verify(expect=1)
     assert "REVIEW RECEIPT: FAIL" in out and "no receipt for this version of the change" in out and "--receipts" in out, out
+    git(project, "checkout", "-q", "main")  # receipts are turned on where an install would: on the default branch
+    # A harness file the change edits is named to a person, however it was edited; one the change creates is not.
+    (project / ".harness/harness.config.yaml").write_text("pre_pr:\n  receipts: false\n# edited from a shell\n")
+    (project / ".harness/core").mkdir()
+    (project / ".harness/core/notes.md").write_text("new\n")
+    out = review()
+    assert "condition: the change edits the harness that judges it; a person must review: .harness/harness.config.yaml\n" in out, out
+    (project / ".harness/core/notes.md").unlink()
     (project / ".harness/harness.config.yaml").write_text("pre_pr:\n  receipts: true\n")
-    git(project, "commit", "-q", "-am", "turn receipts on")  # as an install on the default branch would have
+    git(project, "commit", "-q", "-m", "turn receipts on", ".harness/harness.config.yaml")
+    git(project, "checkout", "-q", "feature")
+    git(project, "merge", "-q", "main")
+    git(project, "commit", "-q", "-am", "the change")
     out = review()
     assert "receipt: .harness/receipts/" in out and len(receipts()) == 1, out
     first = receipts()[0]
@@ -430,7 +445,7 @@ with tempfile.TemporaryDirectory() as tmp:
     git(project, "add", "-A")
     git(project, "commit", "-q", "-m", "change")
     out = verify("--base", "main")
-    assert out.startswith("REVIEW RECEIPT: PASS (PRE_PR_PASS, 2 files, gates: validator, backend-code-review, reviewer)"), out
+    assert out.startswith("REVIEW RECEIPT: PASS (PRE_PR_PASS, 1 files, gates: validator, backend-code-review, reviewer)"), out
     assert "  pillar: performance: added lines scanned" in out, out
     # An edit after the review is a version nobody reviewed, committed or not.
     (project / "src/app.ts").write_text("export const a = 3;\n")

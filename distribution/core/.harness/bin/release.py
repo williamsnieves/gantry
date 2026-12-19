@@ -21,6 +21,7 @@ Standard library only.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from datetime import date
@@ -43,6 +44,7 @@ HEADER = (
     "| Date | Change | Outcome | What happened | Risk nobody declared |\n"
     "|---|---|---|---|---|\n"
 )
+RESULT_FILE = "release.json"
 CHANGELOGS = ("CHANGELOG.md", "CHANGELOG", "CHANGES.md", "HISTORY.md")
 USER_VISIBLE = ("BEHAVIORAL", "USER_IMPACT", "COMPATIBILITY")
 MIN_ROLLOUT_WORDS = 20
@@ -84,9 +86,25 @@ def status(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
     return ("RELEASE_READY_WITH_CONDITIONS" if conditions else "RELEASE_READY"), [], conditions
 
 
+def checked(root: Path, runtime: str, identity: str | None) -> bool:
+    """`check` last ran on this version of the change and did not block it."""
+    try:
+        last = json.loads((route.state_dir(root, runtime) / RESULT_FILE).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return bool(identity) and isinstance(last, dict) and last.get("change_identity") == identity and last.get("status") != "RELEASE_BLOCKED"
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     root = Path(args.project).resolve()
     result, blockers, conditions = status(root, args.runtime)
+    try:  # what the merge guard reads when the change is merged from another branch
+        folder = route.state_dir(root, args.runtime)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / RESULT_FILE).write_text(json.dumps(
+            {"change_identity": route.change_identity(root)[0]["value"], "status": result}) + "\n", encoding="utf-8")
+    except OSError:
+        pass
     print(result)
     for blocker in blockers:
         print(f"  blocker: {blocker}")

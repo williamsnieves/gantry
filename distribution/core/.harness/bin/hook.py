@@ -12,7 +12,10 @@ Reads the hook event as JSON on stdin and denies four things:
    and commands that pass `--no-verify`.
 4. Launching a gate after the review stopped at a stage that did not pass.
 5. `git commit` and `git push` while the change adds a secret (see scan.py).
-6. `gh pr merge` while the release gate blocks (see release.py).
+6. `gh pr merge`, and `git merge` into the main branch, while the release
+   gate blocks (see release.py).
+7. A shell command that plainly writes a file rule 1 or 2 protects: a
+   redirect, `tee`, `rm`, `mv`, `cp`, `touch`, `sed -i`, `perl -i`.
 
 It also turns `spec.py approve` and `route.py accept` into a question for the
 person: approving a design and accepting a risk are their decisions, so the
@@ -23,8 +26,9 @@ gives its tier, by rewriting the launch when it names another one.
 Rules 2, 3, 4 and 6 are off when the delivery profile is `lean`.
 
 A hook is a first barrier, not a boundary: a shell command can still write a
-file. `route.py ready` reports any quality configuration the change touched,
-however it was edited. If this script fails internally it allows the action
+file in ways rule 7 does not read (a script, a variable, another directory).
+`route.py ready` reports any harness file or quality configuration the change
+touched, however it was edited. If this script fails internally it allows the action
 and says so on stderr, so a bug here never blocks work.
 
     python3 .harness/bin/hook.py <runtime>     # event JSON on stdin
@@ -34,6 +38,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -45,6 +50,10 @@ PR_CREATE = re.compile(r"(^|[\s;&|(])gh\s+pr\s+create\b")
 PR_MERGE = re.compile(r"(^|[\s;&|(])gh\s+pr\s+merge\b")
 NO_VERIFY = re.compile(r"(^|\s)--no-verify\b")
 COMMIT_OR_PUSH = re.compile(r"(^|[\s;&|(])git\s+(?:-\S+\s+\S+\s+)*(commit|push)\b")
+MERGE = re.compile(r"(^|[\s;&|(])git\s+(?:-\S+\s+\S+\s+)*merge(?![\w-])")
+SWITCH = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*(?:checkout|switch)\s+([^\s;&|-][^\s;&|]*)")
+MAIN_BRANCHES = ("main", "master")
+WRITERS = ("rm", "mv", "tee", "touch", "truncate")  # every path they name is written
 APPROVE = re.compile(r"\bspec\.py[\"']?\s+approve\b")
 ACCEPT = re.compile(r"\broute\.py[\"']?\s+accept\b")
 LEARN = re.compile(r"\blearn\.py[\"']?\s+(?:add|remove)\b")
@@ -78,6 +87,100 @@ def relative(root: Path, raw: str) -> str | None:
         return path.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
         return None  # outside the project
+
+
+def written_by(command: str) -> list[str]:
+    """The paths a shell command plainly writes: where it redirects output, and what rm, mv, tee, touch, cp, sed -i and
+    perl -i are pointed at. Anything subtler is left to the final gate."""
+    targets: list[str] = []
+    for part in re.split(r"[;&|\n]+", command):
+        try:
+            words = shlex.split(part.replace(">", " > "))
+        except ValueError:
+            words = part.replace(">", " > ").split()
+        targets += [words[i + 1] for i, word in enumerate(words[:-1]) if word == ">" and words[i + 1] != ">"]
+        words = [w for i, w in enumerate(words) if w != ">" and (i == 0 or words[i - 1] != ">")]
+        while words and (words[0] == "sudo" or re.fullmatch(r"\w+=\S*", words[0])):
+            words = words[1:]
+        if not words:
+            continue
+        name, flags = Path(words[0]).name, [w for w in words[1:] if w.startswith("-")]
+        named = [w for w in words[1:] if not w.startswith("-")]
+        if name in WRITERS:
+            targets += named
+        elif name == "cp" and named:
+            targets.append(named[-1])
+        elif (name == "sed" and any(f.startswith(("-i", "--in-place")) for f in flags)) or \
+                (name == "perl" and any(re.fullmatch(r"-\w*i\S*", f) for f in flags)):
+            targets += named
+    return targets
+
+
+def protected_write(root: Path, runtime: str, path: str, enforcing: bool) -> str | None:
+    """Why the lead may not write this project-relative path, or None."""
+    report = REPORT.fullmatch(path)
+    if report and report.group(1) == runtime and report.group(2) in route.AGENTS:
+        return (
+            f"Gantry: {path} is written only by the {report.group(2)} agent, so a report is exactly what the reviewer said. "
+            f"Launch {report.group(2)} again if the report is missing or wrong. {ASK_USER}"
+        )
+    protected = route.protection(path)
+    if protected is None and path in managed_files(root):
+        protected = ("harness", "it was installed by the harness")
+    if protected is None:
+        return None
+    kind, why = protected
+    if kind == "harness":
+        return f"Gantry: {path} cannot be edited by the agent because {why}. {ASK_USER}"
+    if enforcing and (root / path).exists():
+        return (
+            f"Gantry: {path} cannot be edited by the agent because {why}. "
+            f"If a check fails, fix the code it reports on. {ASK_USER}"
+        )
+    return None
+
+
+def merge_into_main(root: Path, runtime: str, command: str) -> str | None:
+    """Why this `git merge` may not run: it puts a change on the main branch that the release gate has not let through."""
+    found = MERGE.search(command)
+    if not found:
+        return None
+    try:
+        words = shlex.split(re.split(r"[;&|\n]", command[found.end():])[0])
+    except ValueError:
+        return None
+    named, skip = [], False
+    for word in words:
+        if skip:
+            skip = False
+        elif word in ("-m", "-s", "-X", "-F", "--message", "--strategy", "--strategy-option", "--file"):
+            skip = True
+        elif word in ("--abort", "--continue", "--quit"):
+            return None
+        elif not word.startswith("-"):
+            named.append(word)
+    if not named:
+        return None
+    ref = named[0]
+    current = (route.git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+    switched = SWITCH.findall(command[:found.start()])
+    target = switched[-1] if switched else current
+    if target not in MAIN_BRANCHES or ref.split("/")[-1] in MAIN_BRANCHES:
+        return None  # not onto the main branch, or the main branch catching up with its remote
+    import release  # noqa: E402  (imports route and spec from this directory)
+    if current == target:  # the change is on another branch: go by the last release check of that version
+        blocked = None if release.checked(root, runtime, route.identity_at(root, ref)) else \
+            f"`release.py check` has not passed on the version of the change that {ref} holds"
+    else:
+        status, blockers, _ = release.status(root, runtime)
+        blocked = f"it reports RELEASE_BLOCKED: {'; '.join(blockers)}" if status == "RELEASE_BLOCKED" else None
+    if not blocked:
+        return None
+    return (
+        f"Gantry: merging {ref} into {target} ships the change, and it is not ready to ship. On the branch of the change, run "
+        f"`python3 .harness/bin/release.py check --runtime {runtime}`: {blocked}. Resolve it with the harness-ship skill, "
+        f"or stop and ask the user to merge it themselves; do not work around this."
+    )
 
 
 def confirm(event: dict) -> str | None:
@@ -127,26 +230,20 @@ def decide(event: dict, root: Path, runtime: str) -> str | None:
                 f"Gantry: {agent} reviews the change and does not edit files. The only file it may write is its report, {own}. "
                 f"Put what you found in the report; the lead decides what happens next."
             )
-        report = REPORT.fullmatch(path)
-        if report and report.group(1) == runtime and report.group(2) in route.AGENTS:
-            return (
-                f"Gantry: {path} is written only by the {report.group(2)} agent, so a report is exactly what the reviewer said. "
-                f"Launch {report.group(2)} again if the report is missing or wrong. {ASK_USER}"
-            )
-        protected = route.protection(path)
-        if protected is None and path in managed_files(root):
-            protected = ("harness", "it was installed by the harness")
-        if protected is None:
-            return None
-        kind, why = protected
-        if kind == "harness":
-            return f"Gantry: {path} cannot be edited by the agent because {why}. {ASK_USER}"
-        if enforcing and (root / path).exists():
-            return (
-                f"Gantry: {path} cannot be edited by the agent because {why}. "
-                f"If a check fails, fix the code it reports on. {ASK_USER}"
-            )
-        return None
+        return protected_write(root, runtime, path, enforcing)
+
+    if tool == "Bash":
+        own = f".harness/runtime/{runtime}/artifacts/{event.get('agent_type')}-report.md"
+        for raw in written_by(str(tool_input.get("command") or "")):
+            path = relative(root, raw) if raw else None
+            if not path or path == own:
+                continue
+            if (root / path).is_dir():  # a directory: what matters is whether protected files live in it
+                inside = next((prefix for prefix in route.HARNESS_PROTECTED if (prefix + "/").startswith(path + "/")), None)
+                path = inside or path + "/"
+            reason = protected_write(root, runtime, path, enforcing)
+            if reason:
+                return reason
 
     if tool == "Bash" and event.get("agent_type") in route.AGENTS and APPROVE.search(str(tool_input.get("command") or "")):
         return f"Gantry: approving a specification is the user's decision, not a reviewer's. {ASK_USER}"
@@ -188,6 +285,9 @@ def decide(event: dict, root: Path, runtime: str) -> str | None:
                     f"reports RELEASE_BLOCKED: {'; '.join(blockers)}. Resolve these with the harness-ship skill, "
                     f"or stop and ask the user to merge it themselves; do not work around this."
                 )
+        merging = merge_into_main(root, runtime, command)
+        if merging:
+            return merging
         if PR_CREATE.search(command):
             status, blockers, _ = route.readiness(root, runtime)
             if status == "PRE_PR_BLOCKED":

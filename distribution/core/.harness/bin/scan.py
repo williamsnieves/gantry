@@ -26,7 +26,9 @@ Four kinds of finding:
   Performance gate. Like risky, it is a reason to look.
 
 Only added lines are scanned, so what the project already contained is not
-reported. The value of a finding is never printed.
+reported. A possible credential whose value the file already held before the
+change (a fixture token used once more) is not reported again. The value of a
+finding is never printed.
 
 Standard library only.
 """
@@ -261,6 +263,14 @@ def findings(root: Path, paths: list[str], base: str | None) -> dict[str, list[d
                            if file.is_file() and file.stat().st_size <= MAX_BYTES else [])
         return files[path]
 
+    before: dict[str, str] = {}
+
+    def already_there(path: str, value: str) -> bool:
+        """The file held this value before the change: a person was asked about it then."""
+        if path not in before:
+            before[path] = (git(root, "show", f"{base}:{path}") or "") if base else ""
+        return value in before[path]
+
     for path in paths:
         if SUSPECT_FILES.search(path) and (root / path).is_file():
             out["suspect"].append({"what": "environment or key file in the change", "path": path, "line": 0})
@@ -277,8 +287,9 @@ def findings(root: Path, paths: list[str], base: str | None) -> dict[str, list[d
         assigned = ASSIGNED.search(text)
         url = URL_PASSWORD.search(text)
         if assigned and not PLACEHOLDER.search(assigned.group(1)):
-            out["suspect"].append({"what": "quoted value assigned to a credential name", **item})
-        elif url and not PLACEHOLDER.search(url.group(0)):
+            if not already_there(path, assigned.group(1)):
+                out["suspect"].append({"what": "quoted value assigned to a credential name", **item})
+        elif url and not PLACEHOLDER.search(url.group(0)) and not already_there(path, url.group(1)):
             out["suspect"].append({"what": "URL that carries a password", **item})
         if path.endswith(IAC):
             out["risky"] += [{"what": what, **item} for what in infrastructure(read(path), number, text)]
