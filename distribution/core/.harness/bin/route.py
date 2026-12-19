@@ -1769,6 +1769,10 @@ def mutation(root: Path, identity: dict, paths: list[str]) -> tuple[str | None, 
     if len(result["survived"]) > 8:
         conditions.append(f"and {len(result['survived']) - 8} more surviving mutants; see `python3 .harness/bin/mutate.py`")
     unrun = f", {result['not_run']} not run" if result["not_run"] else ""
+    if result["not_run"]:  # a passing figure over part of the lines says nothing about the rest
+        conditions.append(f"mutation testing stopped at its limit with {result['not_run']} of {result['mutants'] + result['not_run']} "
+                          "changes to the added lines not tried; run `python3 .harness/bin/mutate.py --max <more> --budget <seconds>`, "
+                          "or a person accepts that those lines were not tested this way")
     return None, conditions, f"mutation: {result['killed']} of {result['mutants']} changes to the added lines were caught by the tests{unrun}"
 
 
