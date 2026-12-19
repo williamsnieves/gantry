@@ -26,7 +26,7 @@ There is no code to learn from, so the decisions are the user's.
 
 - Ask in one message, and only for what the user has not already said: what is being built and for whom, the constraints (languages the team knows, where it will run, systems it must work with), and whether they have a stack in mind. Five questions at most, each with a proposed default the user can accept with a yes.
 - Write the conventions from the answers. Mark a line `(proposed)` when it is your default and the user has not confirmed it.
-- Do not create project code in this step unless the user asks. Once the project has its tooling, the user runs `gantry inspect --write` so the check commands are recorded.
+- Do not create project code in this step unless the user asks. Once the project has its tooling, the user runs `gantry inspect --write` so the check commands are recorded. If the project serves HTTP, tell them about the `run:` block that command proposes: the gate that uses the running application stays off until they read its commands and confirm them.
 
 ## The file
 

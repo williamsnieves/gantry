@@ -18,6 +18,7 @@ AGENTS = (
     "frontend-code-review",
     "frontend-architecture-review",
     "qa",
+    "probe",
     "performance",
     "security",
     "infrastructure",

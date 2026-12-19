@@ -191,6 +191,29 @@ On Claude Code, a program does: `python3 .harness/bin/review.py run`. The sessio
 
 You can also run it yourself in a terminal; after the first time, `--runtime claude` is enough. With the other tools the agent runs the gates from its session, following the `harness-run` skill.
 
+## A gate that uses the running application
+
+Every other gate reads. The Probe gate uses: it sends requests to the application while it runs and tries to break what the specification promises, above all across several requests (create, delete, create again, then use the first reference; an edit that arrives late; the same request twice or several at once). That is where reading code falls short: two handlers can each be correct and lose data together.
+
+The project says how the application is started, in `.harness/project.yaml`:
+
+```yaml
+run:
+  confirmed: true
+  command: "uv run uvicorn app.main:app --port {port}"
+  ready: "/healthz"
+  setup: "uv run python -m app.migrate"
+  env:
+    DATABASE_PATH: "{data}/app.db"
+```
+
+`{port}` is the port it must listen on and `{data}` a directory that is empty at the start and deleted at the end. `gantry inspect --write` proposes the block when it sees how the project is served, with `confirmed: false`, and keeps yours afterwards. Nothing is started until you have read the commands and set `confirmed: true`; `python3 .harness/bin/live.py check` then starts it, makes one request and stops it.
+
+- **When it runs:** for a `SPEC` or `DESIGN` change to a backend with a behavior, data-integrity, migration, compatibility or user-impact trigger, after the other specialists passed. Without a confirmed block the final gate notes that nobody used the application.
+- **Who starts what:** `review.py` starts the application on a free port with temporary data and stops it whatever happens. The gate starts nothing and may only run `curl` against the address it is given.
+- **What counts as evidence:** every request and its answer is recorded in `.harness/runtime/<tool>/artifacts/probe-requests.jsonl`. A gate that made no request has no result.
+- **Limits:** HTTP interfaces only, no browser yet; Claude Code only, because the other tools have no program that runs the review; the application runs with your environment and can reach whatever it reaches from your machine, so point its data and its outgoing calls somewhere safe in `env`.
+
 ## Which model runs each gate
 
 The router gives every gate a tier, from the gate's job and the lane of the change:
@@ -452,6 +475,9 @@ BUILD
     every runtime: a rule in docs/learned.md adds its risk trigger to the routing plan of any change that touches its paths, and the routed gate reads the lesson; the final gate carries a condition when a change edits the rules
     with hooks: an agent's edit of the rules is denied (not in the lean profile), and `learn.py add` asks the person to confirm
 REVIEW
+  a change of behavior is used while it runs, not only read, when the project says how its application is started
+    every runtime: the Probe gate is required for a SPEC or DESIGN change with a behavior or data risk once a person confirmed the `run:` block of .harness/project.yaml; `review.py` starts the application with temporary data, records every request, and gives the gate no result when it made none; without the block the final gate notes that nobody used the application
+    with hooks: the gate can only run `curl` against the address it was given
   a reviewer reports and does not fix; a report is what the reviewer wrote
     every runtime: the final gate rejects a report changed after its result was recorded
     with hooks: a reviewer can write only its own report, and nobody else can write it

@@ -15,19 +15,25 @@ import review  # noqa: E402
 
 # Answers as `answers/<agent>.json` says, one entry per launch and the last one from then on; by default every gate passes.
 FAKE = '''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, sys, time, urllib.request
 from pathlib import Path
 home, args = Path(os.environ["FAKE_HOME"]), sys.argv[1:]
 agent, prompt = args[args.index("--agent") + 1], sys.stdin.read()
 calls = home / "calls"; calls.mkdir(exist_ok=True)
 number = len(list(calls.glob(agent + ".*.json"))) + 1
 (calls / f"{agent}.{number}.json").write_text(json.dumps(
-    {"args": args, "prompt": prompt, "pid": os.getpid(), "ttl": os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL"), "at": time.time()}))
+    {"args": args, "prompt": prompt, "pid": os.getpid(), "ttl": os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL"), "at": time.time(),
+     "probe": os.environ.get("GANTRY_PROBE_URL")}))
 try:
     answers = json.loads((home / "answers" / f"{agent}.json").read_text())
 except OSError:
     answers = [{}]
 answer = answers[min(number, len(answers)) - 1]
+for path in answer.get("requests", []):
+    try:
+        urllib.request.urlopen(os.environ["GANTRY_PROBE_URL"] + path).read()
+    except urllib.error.HTTPError:
+        pass
 if "touch" in answer:
     Path(answer["touch"]).write_text("edited meanwhile\\n")
 time.sleep(answer.get("sleep", 0))
@@ -64,13 +70,13 @@ def git(cwd, *args):
 
 
 class Project:
-    def __init__(self, checks="true"):
+    def __init__(self, checks="true", run=""):
         self.root = Path(tempfile.mkdtemp(prefix="gantry-review-"))
         self.home = Path(tempfile.mkdtemp(prefix="gantry-fake-"))
         for folder in (".harness", "docs", "src"):
             (self.root / folder).mkdir()
         (self.root / ".harness/.gitignore").write_text("runtime/\n")
-        (self.root / ".harness/project.yaml").write_text(f'checks:\n  test:\n    command: "{checks}"\n')
+        (self.root / ".harness/project.yaml").write_text(f'checks:\n  test:\n    command: "{checks}"\n' + run)
         (self.root / "src/old.py").write_text("kept = 1\n")
         git(self.root, "init", "-q", "-b", "main")
         git(self.root, "add", "-A")
@@ -281,4 +287,51 @@ project = Project()
 (project.root / "src/latin.txt").write_bytes("café\n".encode("latin-1"))
 project.first(UNDO)
 assert "too long to include" in project.calls("qa")[0]["prompt"] and "src/big.txt" in project.calls("qa")[0]["prompt"]
+
+# The Probe gate: the program starts the application the project describes, the gate is given the address of a recorder
+# in front of it and may only send requests there, and the application is stopped when the stage ends.
+SERVE = f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1 --directory {{data}}"
+SEED = f"""{sys.executable} -c "import os; open(os.environ['SEED'], 'w').write('seeded')" """.strip()
+
+
+def run_block(command=SERVE, confirmed="true"):
+    return (f"run:\n  confirmed: {confirmed}\n  command: {json.dumps(command)}\n  ready: \"/\"\n  setup: {json.dumps(SEED)}\n"
+            "  env:\n    SEED: \"{data}/seed.txt\"\n")
+
+
+RUN = run_block()
+project = Project(run=RUN)
+project.answer("probe", {"requests": ["/seed.txt", "/missing"]})
+out = project.first(UNDO)
+assert out.startswith("REVIEW: READY\n") and "gate: probe PASS" in out, out
+ran = [c["agent"] for c in project.calls()]
+assert max(ran.index(a) for a in ("backend-code-review", "qa", "security")) < ran.index("probe") < ran.index("reviewer"), ran
+call = project.calls("probe")[0]
+assert call["probe"].startswith("http://127.0.0.1:") and call["probe"] in call["prompt"] and "Bash(curl:*)" in call["args"], call["args"]
+assert "create, delete, create again" in call["prompt"]
+assert project.calls("qa")[0]["probe"] is None and not any(a.startswith("Bash") for a in project.calls("qa")[0]["args"])
+recorded = [json.loads(line) for line in (project.state / "artifacts/probe-requests.jsonl").read_text().splitlines()]
+assert [(r["path"], r["status"]) for r in recorded] == [("/seed.txt", 200), ("/missing", 404)] and recorded[0]["answer"] == "seeded", recorded
+port = int(call["probe"].rsplit(":", 1)[1])
+with __import__("socket").socket() as test:
+    assert test.connect_ex(("127.0.0.1", port)) != 0  # nothing is left listening
+assert "quality:" in out and "probe PASS" in out.split("pillar: quality:")[1].splitlines()[0], out
+
+# A gate that reports without having used the application has no result, whatever it says.
+project = Project(run=RUN)
+out = project.first(UNDO, expect=1)
+assert out.startswith("REVIEW: INCOMPLETE") and "probe has no result: it sent no request to the application" in out, out
+assert "gate: probe NO RESULT" in out and "reviewer" not in [c["agent"] for c in project.calls()]
+
+# An application that does not come up is what the builder hears, with the end of its output; no model is paid for it.
+project = Project(run=run_block(f"""{sys.executable} -c "raise SystemExit('boom on start')" {{port}}"""))
+out = project.first(UNDO, expect=1)
+assert "probe has no result: the application did not come up: it ended with exit 1" in out and "boom on start" in out, out
+assert not project.calls("probe")
+
+# Until a person confirms the commands nothing is started, and the final gate says nobody used the application.
+project = Project(run=run_block(confirmed="false"))
+out = project.first(UNDO)
+assert out.startswith("REVIEW: READY") and not project.calls("probe"), out
+assert "note: Nobody used the running application: .harness/project.yaml has no confirmed `run:` block" in out, out
 print("REVIEW TESTS: PASS")

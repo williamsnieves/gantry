@@ -16,6 +16,9 @@ Reads the hook event as JSON on stdin and denies four things:
    gate blocks (see release.py).
 7. A shell command that plainly writes a file rule 1 or 2 protects: a
    redirect, `tee`, `rm`, `mv`, `cp`, `touch`, `sed -i`, `perl -i`.
+8. For the Probe gate, which review.py starts with the address of the running
+   application in `GANTRY_PROBE_URL`: any edit, and any shell command that is
+   not `curl` against that address.
 
 It also turns `spec.py approve` and `route.py accept` into a question for the
 person: approving a design and accepting a risk are their decisions, so the
@@ -53,6 +56,12 @@ COMMIT_OR_PUSH = re.compile(r"(^|[\s;&|(])git\s+(?:-\S+\s+\S+\s+)*(commit|push)\
 MERGE = re.compile(r"(^|[\s;&|(])git\s+(?:-\S+\s+\S+\s+)*merge(?![\w-])")
 SWITCH = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*(?:checkout|switch)\s+([^\s;&|-][^\s;&|]*)")
 MAIN_BRANCHES = ("main", "master")
+PROBE_URL = "GANTRY_PROBE_URL"
+# curl options that write a file, read a configuration or send the request somewhere else.
+CURL_REFUSED = ("-o", "-O", "-K", "-x", "-T", "-D", "-c", "--output", "--remote-name", "--remote-name-all", "--config", "--proxy",
+                "--upload-file", "--dump-header", "--cookie-jar", "--unix-socket", "--abstract-unix-socket", "--connect-to", "--resolve",
+                "--output-dir", "--trace", "--trace-ascii", "--stderr", "--libcurl", "--netrc-file", "--preproxy", "--socks5")
+ADDRESS = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|localhost\b|\d{1,3}(?:\.\d{1,3}){3}\b|\[?::1\]?)", re.I)
 WRITERS = ("rm", "mv", "tee", "touch", "truncate")  # every path they name is written
 APPROVE = re.compile(r"\bspec\.py[\"']?\s+approve\b")
 ACCEPT = re.compile(r"\broute\.py[\"']?\s+accept\b")
@@ -87,6 +96,32 @@ def relative(root: Path, raw: str) -> str | None:
         return path.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
         return None  # outside the project
+
+
+def outside_probe(command: str, base: str) -> str | None:
+    """Why a command of the Probe gate may not run: it is not `curl` against the application it was given, and nothing else."""
+    only = f"Gantry: the Probe gate may only run `curl` against {base}"
+    bare = re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "", command)  # a `>` inside quoted data is data
+    if re.search(r"[<>]", bare) or re.search(r"`|\$\(", command):
+        return f"{only}; redirects and substitutions are not allowed. Put the request on one line and read its answer from the output."
+    for part in re.split(r"[;&|\n]+", command):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            return f"{only}; this command could not be read."
+        if not words:
+            continue
+        if words[0] != "curl":
+            return f"{only}; `{words[0]}` is another command. Report what you could not try instead of working around this."
+        for word in words[1:]:
+            flag = word.split("=", 1)[0]
+            if flag in CURL_REFUSED or (re.fullmatch(r"-[A-Za-z]{2,}", word) and set(word[1:]) & set("oOKxTDc")):
+                return f"{only}; the option {flag} writes a file or sends the request elsewhere."
+            if ADDRESS.match(word) and not (word == base or word.startswith((base + "/", base + "?"))):
+                return f"{only}; {word.split('?')[0]} is another address."
+        if not any(word == base or word.startswith((base + "/", base + "?")) for word in words[1:]):
+            return f"{only}; this command names no address under it."
+    return None
 
 
 def written_by(command: str) -> list[str]:
@@ -215,6 +250,14 @@ def decide(event: dict, root: Path, runtime: str) -> str | None:
     tool = event.get("tool_name")
     tool_input = event.get("tool_input") or {}
     enforcing = profile(root) != "lean"
+
+    probe = os.environ.get(PROBE_URL, "").rstrip("/")
+    if probe:
+        if tool in EDIT_TOOLS or tool in SUBAGENT_TOOLS:
+            return "Gantry: the Probe gate uses the running application and reports; it does not edit files or start other agents."
+        if tool == "Bash":
+            return outside_probe(str(tool_input.get("command") or ""), probe)
+        return None
 
     if tool in EDIT_TOOLS:
         raw = tool_input.get("file_path") or tool_input.get("notebook_path")
