@@ -972,6 +972,7 @@ def cmd_doctor(args):
     required = [
         ".harness/core/routing/ROUTING-POLICY.md",
         ".harness/bin/route.py",
+        ".harness/pack/pack.py",
         ".harness/bin/hook.py",
         ".harness/bin/scan.py",
         ".harness/bin/release.py",

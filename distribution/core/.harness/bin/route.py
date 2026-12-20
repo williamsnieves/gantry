@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import re
 import shutil
@@ -37,126 +38,71 @@ PLAN_VERSION = "2.1.0"
 CONTRACT_VERSION = "1.0.0"
 
 RUNTIMES = ("claude", "codex", "cursor", "opencode", "omp")
-AGENTS = (
-    "validator",
-    "backend-code-review",
-    "backend-architecture-review",
-    "frontend-code-review",
-    "frontend-architecture-review",
-    "qa",
-    "probe",
-    "performance",
-    "security",
-    "infrastructure",
-    "detail-analyst",
-    "reviewer",
-)
-SPECIALISTS = AGENTS[1:10]
+
+
+def load_pack():
+    """The domain pack installed next to these scripts: the gates, the vocabulary and the routing rules of the kind of
+    work this project does. Everything below is the same for every pack."""
+    path = Path(__file__).resolve().parent.parent / "pack" / "pack.py"
+    described = importlib.util.spec_from_file_location("gantry_pack", path) if path.is_file() else None
+    if described is None or described.loader is None:
+        raise SystemExit(f"route.py: no domain pack at {path}; run `gantry upgrade`")
+    module = importlib.util.module_from_spec(described)
+    sys.modules["gantry_pack"] = module
+    described.loader.exec_module(module)
+    return module
+
+
+pack = load_pack()
+PACK = pack.NAME
+AGENTS = tuple(pack.GATES)
+FIRST = getattr(pack, "FIRST", "") or ""                 # the gate that reports the checks
+SPECIALISTS = tuple(pack.SPECIALISTS)
+INTEGRATOR = getattr(pack, "INTEGRATOR", "") or ""       # reads the specialists' reports
+FINAL = pack.FINAL                                       # reads every report
 # The gate that uses the running application. It is the only one that needs something started for it, so it runs only
-# where a program does that (review.py, on these runtimes) and the project says how; a plan written before it existed
-# does not list it.
-PROBE = "probe"
-PROBE_RUNTIMES = ("claude",)
-PROBE_TRIGGERS = ("BEHAVIORAL", "DATA_INTEGRITY", "MIGRATION", "COMPATIBILITY", "USER_IMPACT")
-# Gates whose answer depends on the code and the accepted behavior, not on how the design is written down.
-JUDGE_CODE = ("backend-code-review", "frontend-code-review", "qa", "probe", "performance", "security")
-ARCHITECTURE_REVIEWS = ("backend-architecture-review", "frontend-architecture-review")
+# where a program does that (review.py, on these runtimes) and the project says how.
+PROBE = getattr(pack, "LIVE", "") or ""
+PROBE_RUNTIMES = tuple(getattr(pack, "LIVE_RUNTIMES", ()))
+ADDED_LATER = tuple(getattr(pack, "ADDED_LATER", ()))
+ARCHITECTURE_REVIEWS = tuple(getattr(pack, "JUDGE_DESIGN", ()))
 # Gates that keep a passing result after an edit to what they do not judge. Decided from the paths and the sections that
 # were edited, never from what anyone says about the edit. The gates that read everything are not here.
-KEEPABLE = JUDGE_CODE + ARCHITECTURE_REVIEWS
+KEEPABLE = tuple(getattr(pack, "KEEPABLE", ()))
+OWNS_ROLLOUT = getattr(pack, "OWNS_ROLLOUT", "") or ""
+MUTANTS = getattr(pack, "MUTANTS", "") or ""
+DEEP_AGENTS = tuple(getattr(pack, "DEEP", ()))
+WORK_MODES, SCOPES, TRIGGERS = pack.WORK_MODES, pack.SCOPES, pack.TRIGGERS
+LAYERS = tuple(getattr(pack, "LAYERS", ()))
+NOT_BUILDING = tuple(getattr(pack, "NOT_BUILDING", ()))  # work modes that change nothing
+NO_CODE = tuple(getattr(pack, "NO_CODE", ()))            # work modes that are not moving toward a pull request
+DESIGN_MODES = tuple(getattr(pack, "DESIGN_MODES", ()))
+DESIGN_TRIGGERS = tuple(getattr(pack, "DESIGN_TRIGGERS", ()))
+# What reverting the commit does not undo. `--undo` is for a change where none of these is true.
+HARD_TO_UNDO = dict(getattr(pack, "HARD_TO_UNDO", {}))
+# Changes that cannot simply be merged: something has to happen in order, be verified and be undoable.
+ROLLOUT_TRIGGERS = tuple(getattr(pack, "ROLLOUT_TRIGGERS", ()))
+ROLLOUT_MODES = tuple(getattr(pack, "ROLLOUT_MODES", ()))
+# Signals read from the changed files. They are added to the plan even when the classification omits them, so a
+# small diff cannot hide them; each can only be dropped with an explicit, recorded --dismiss.
+PATH_SIGNALS = tuple(getattr(pack, "PATH_SIGNALS", ()))
+SCAN_SIGNALS = dict(getattr(pack, "SCAN_SIGNALS", {}))
+# What every change is judged for: (pillar, the gates that judge it, the triggers that route the ones that are not
+# always there). The final gate says which did.
+PILLARS = tuple(getattr(pack, "PILLARS", ()))
+PILLAR_NOTES = dict(getattr(pack, "PILLAR_NOTES", {}))
+CHECKS_PILLAR = getattr(pack, "CHECKS_PILLAR", "") or ""
+VOCABULARY_NOTES = tuple(getattr(pack, "VOCABULARY_NOTES", ()))
+required_gates = pack.gates
+route = getattr(pack, "route", None)
+irreversible = getattr(pack, "irreversible", None) or (lambda root, paths, triggers: [])
+
 # Files that describe the product to people. The conventions and the learned rules are not here: code is judged by them.
 PROSE_NAMES = ("README", "CHANGELOG", "CHANGES", "HISTORY", "CONTRIBUTING")
 PROSE_SUFFIXES = (".md", ".rst", ".txt", ".adoc")
 JUDGED_BY = ("docs/conventions.md", "docs/learned.md", "docs/decisions.md")
 APPLICABILITY = ("REQUIRED", "CONDITIONAL", "NOT_APPLICABLE", "NOT_TRIGGERED", "ALREADY_SATISFIED", "BLOCKED")
 
-WORK_MODES = {
-    "DISCOVERY": "Understanding an existing system or requirement. No implementation gates.",
-    "ARCHITECTURE_ONLY": "Requirements or architecture work with no implementation.",
-    "IMPLEMENTATION": "Production code, configuration or tests are being changed.",
-    "REVIEW_ONLY": "Reviewing existing implementation without modifying it.",
-    "REMEDIATION": "Fixing known findings, including adding missing test evidence.",
-    "MIGRATION": "Schema, platform or architecture migration where old and new states coexist.",
-    "RELEASE_ONLY": "Deployment, release or configuration work with no new application behavior.",
-}
-SCOPES = {
-    "DOCUMENTATION": "Documentation only.",
-    "REQUIREMENTS": "Requirements or acceptance criteria.",
-    "SOFTWARE_ARCHITECTURE": "System-level choices: boundaries, data ownership, events, topology.",
-    "BACKEND": "Domain or application behavior, HTTP/API implementation, persistence, server-side authorization.",
-    "FRONTEND": "UI behavior, hooks and state, frontend adapters, browser interactions.",
-    "FULL_STACK": "One accepted behavior crosses frontend and backend. Not merely because the repository has both.",
-    "DATA": "Data model or data ownership.",
-    "DATABASE": "Schema, constraints, indexes, queries at the database level.",
-    "API_CONTRACT": "A request or response shape other components depend on.",
-    "EVENTING": "Events, queues, asynchronous messaging.",
-    "SECURITY": "The change is itself security work.",
-    "PERFORMANCE": "The change is itself performance work.",
-    "INFRASTRUCTURE": "IaC, cloud or PaaS, Kubernetes, runtime configuration, IAM or network.",
-    "CI_CD": "Build, test or deploy workflow mechanics.",
-    "DEPLOYMENT": "How and where the system is deployed.",
-    "MIGRATION": "Old and new states coexist, or staged compatibility matters.",
-    "OBSERVABILITY": "Logging, metrics, tracing, alerting.",
-    "TEST_ONLY": "Production behavior is unchanged; only tests or evidence are modified.",
-    "CONFIGURATION": "Application configuration.",
-    "DEPENDENCY": "Third-party dependency added, removed or upgraded.",
-}
-TRIGGERS = {
-    "BEHAVIORAL": (
-        "new user or business behavior; changed validation; changed state transition; error or recovery behavior; "
-        "multi-step workflow; browser-only interaction; changed test evidence for existing behavior",
-        "QA",
-    ),
-    "ARCHITECTURE": (
-        "new module or service boundary; new port or adapter abstraction; new shared or global state ownership; "
-        "new transaction owner; new event architecture; new deployment topology; new compatibility seam",
-        "the Architecture Review of the affected layer",
-    ),
-    "SECURITY": (
-        "the change alters how the system decides who may do what: authentication or authorization logic, "
-        "a tenant-isolation rule, a privilege or role; or it opens something new: a public entry point, a webhook, "
-        "file upload or download, a redirect or callback, a third-party script or provider, rendering of "
-        "user-generated HTML, IAM or network exposure; or it newly stores, logs or sends sensitive or personal "
-        "data or a secret. Not merely because the code runs behind authentication or reads tenant-scoped data: "
-        "a validated parameter added to an existing protected endpoint, with its access rules unchanged, is not a trigger",
-        "Security",
-    ),
-    "DATA_INTEGRITY": (
-        "database write semantics; financial or destructive operation; idempotency; concurrency; lost-update risk; "
-        "schema constraint; data ownership",
-        "QA",
-    ),
-    "MIGRATION": (
-        "schema migration; dual read or write; backfill; compatibility facade; old and new version coexistence; "
-        "platform migration",
-        "Backend Architecture Review, QA and Infrastructure",
-    ),
-    "PERFORMANCE": (
-        "accepted latency, throughput, Core Web Vitals, bundle or memory target; measured regression; "
-        "large data growth; load or capacity requirement; known performance-sensitive path. "
-        "Not merely because the code contains a loop",
-        "Performance",
-    ),
-    "INFRASTRUCTURE": (
-        "IaC; CI/CD; cloud runtime; Kubernetes; new environment variable or secret; deployment strategy; "
-        "health or readiness; backup or recovery; autoscaling",
-        "Infrastructure",
-    ),
-    "COMPATIBILITY": (
-        "public API change; event or schema version; mixed-version deployment; client and server rollout order; "
-        "backward compatibility",
-        "QA",
-    ),
-    "USER_IMPACT": (
-        "critical path; revenue or entitlement; destructive action; authentication; accessibility-critical interaction",
-        "QA",
-    ),
-    "OPERABILITY": (
-        "background job; queue or worker; reconciliation; alerting; runbook; startup or shutdown",
-        "nothing by itself; Infrastructure becomes conditional",
-    ),
-}
-LAYERS = ("backend", "frontend")
 
 # How much is settled before building, and how much review follows. The lane follows the risk, not the size of the work:
 # what decides between SPEC and DESIGN is whether the change can be taken back once it is in use.
@@ -166,31 +112,7 @@ LANES = {
     "SPEC": "Write the acceptance criteria and the slices before building.",
     "DESIGN": "Write the specification with its design, and have the user approve it before building.",
 }
-DESIGN_TRIGGERS = ("ARCHITECTURE", "SECURITY", "DATA_INTEGRITY", "MIGRATION", "COMPATIBILITY")
-# What reverting the commit does not undo. `--undo` is for a change where none of these is true.
-HARD_TO_UNDO = {
-    "ACCESS": "it changes who may do what, how someone proves who they are, or a control that protects the system",
-    "STORED_DATA": "it deletes, rewrites or converts data that already exists",
-    "NEW_DATA": "once it is used, the previous version would misread or lose what the new one wrote",
-    "CALLERS": "it removes or changes something that callers outside this repository already use; adding to it is not this",
-    "OUTSIDE": "it does something outside the system that cannot be called back: moves money, sends messages, shows data to someone "
-               "who could not see it before; a file or an answer given to someone who may already read that data is not this",
-    "FOUNDATION": "it settles what later work is built on: the framework, the database, a service boundary, the way tenants are separated",
-}
 MIN_UNDO_WORDS = 5
-# Statements in a migration that destroy or rewrite what is stored, in SQL and in the common migration libraries.
-DESTRUCTIVE = re.compile(
-    r"\bDROP\s+(?:TABLE|COLUMN|SCHEMA|DATABASE)\b|\bTRUNCATE\b|\bDELETE\s+FROM\b|\bUPDATE\s+(?!SET\b)[\w.\"`\[\]]+\s+SET\b"
-    r"|\bRENAME\s+(?:TO|COLUMN)\b|\bALTER\s+COLUMN\s+\S+\s+(?:SET\s+DATA\s+)?TYPE\b"
-    r"|\b(?:drop_table|drop_column|rename_table|remove_column|rename_column|change_column|dropTable|dropColumn|removeColumn"
-    r"|renameTable|renameColumn|RemoveField|DeleteModel|RenameField|RenameModel|AlterField)\b", re.I)
-# Where a migration file starts to say how it is undone: that half is supposed to drop things.
-UNDO_HALF = re.compile(r"^\s*(?:def\s+(?:downgrade|down)\b|(?:export\s+)?(?:async\s+)?function\s+down\b|exports\.down\b"
-                       r"|(?:public\s+)?async\s+down\b|export\s+const\s+down\b|--\s*(?:\+goose\s+down|migrate:down|\+migrate\s+down))", re.I | re.M)
-UNDO_FILE = re.compile(r"(^|/)(undo|down|rollback|revert)s?/|[._-](undo|down|rollback)\.\w+$", re.I)
-ACCESS_CODE = re.compile(r"(^|/)(auth|authn|authz|authentication|authorization|permissions?|rbac|acl|oauth)(/|\.\w+$)", re.I)
-TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|[._-](test|spec)\.\w+$", re.I)
-NOT_BUILDING = ("DISCOVERY", "REVIEW_ONLY")
 # How capable a model each gate needs. The tier follows the gate's job and the lane, so it follows the risk:
 # nothing is saved on a change in the DESIGN lane or on the gates that judge security, architecture and the whole.
 TIERS = {
@@ -198,25 +120,10 @@ TIERS = {
     "standard": "reviews code against known rules",
     "deep": "judges risk, design or the change as a whole",
 }
-DEEP_AGENTS = ("security", "backend-architecture-review", "frontend-architecture-review", "reviewer")
 # Which model each tier runs on, per runtime. The user's file; empty means the session's own model.
 MODELS_FILE = ".harness/models.yaml"
 
-# Changes that cannot simply be merged: something has to happen in order, be verified and be undoable.
-ROLLOUT_TRIGGERS = ("MIGRATION", "INFRASTRUCTURE", "DATA_INTEGRITY")
-ROLLOUT_MODES = ("MIGRATION", "RELEASE_ONLY")
 
-# Signals read from the changed files. They are added to the plan even when the
-# classification omits them, so a small diff cannot hide them; each can only be
-# dropped with an explicit, recorded --dismiss.
-PATH_SIGNALS = (
-    ("MIGRATION", "schema or migration file changed",
-     lambda p: "/migrations/" in f"/{p}" or p.endswith((".sql", "schema.prisma")) or "/alembic/" in f"/{p}"),
-    ("INFRASTRUCTURE", "CI/CD, container or infrastructure file changed",
-     lambda p: p.startswith(".github/workflows/") or p.endswith((".tf", ".tfvars"))
-     or Path(p).name in ("Dockerfile", "docker-compose.yml", "docker-compose.yaml", ".gitlab-ci.yml", "Jenkinsfile")
-     or p.startswith(("k8s/", "kubernetes/", "helm/", "terraform/", "infra/"))),
-)
 
 GATE_DECISIONS = ("PASS", "PASS_WITH_CONDITIONS", "CHANGES_REQUIRED", "BLOCKED")
 PASSING = ("PASS", "PASS_WITH_CONDITIONS")
@@ -224,7 +131,7 @@ PASSING = ("PASS", "PASS_WITH_CONDITIONS")
 # Files that define how the project's work is judged. The harness's own files are
 # always protected from agent edits; quality configuration is protected unless the
 # delivery profile is lean.
-HARNESS_PROTECTED = (".harness/core/", ".harness/bin/", ".harness/agents/", ".harness/evals/", ".harness/receipts/")
+HARNESS_PROTECTED = (".harness/core/", ".harness/bin/", ".harness/pack/", ".harness/agents/", ".harness/evals/", ".harness/receipts/")
 HARNESS_PROTECTED_FILES = (".harness/harness.config.yaml", ".harness/project.yaml", ".harness/models.yaml", ".harness/install-state.json",
                            ".harness/runtime/approvals.json", ".claude/settings.json")
 # Written by `spec.py approve`: which specifications a person approved, by content.
@@ -320,15 +227,6 @@ GUARDRAILS = (
     ("operate", "what happened after shipping is written down, and a failure names the risk nobody declared",
      "`release.py record` appends to docs/releases.md; nothing forces it to be run", ""),
 )
-# What every change is judged for: (pillar, the gates that judge it, the triggers that route the ones that are not
-# always there). Quality is judged on every change; the security scan runs on every change; the specialists for
-# security, performance and scalability run when the change's risk calls for them. The final gate says which did.
-PILLARS = (
-    ("quality", ("validator", "backend-code-review", "frontend-code-review", "qa", "probe", "detail-analyst", "reviewer"), ()),
-    ("security", ("security",), ("SECURITY",)),
-    ("performance", ("performance",), ("PERFORMANCE",)),
-    ("scalability", ("performance", "infrastructure"), ("PERFORMANCE", "INFRASTRUCTURE")),
-)
 # Rules the project learned from changes that went wrong: paths that add a risk trigger. See learn.py.
 LEARNED_FILE = "docs/learned.md"
 GENERATED_STATE = ("routing-plan.yaml", "gates.json", "mutation.json", "mutation-backup.json", "checks.json", "refactor.json", "review.json", "release.json")
@@ -363,144 +261,10 @@ def protection(path: str) -> tuple[str, str] | None:
     return None
 
 
-IMPLEMENTING = ("IMPLEMENTATION", "REMEDIATION", "MIGRATION", "RELEASE_ONLY")
-NO_CODE = ("DISCOVERY", "ARCHITECTURE_ONLY")
-BACKEND_SIDE = ("BACKEND", "FULL_STACK", "DATABASE", "DATA", "EVENTING", "MIGRATION", "SOFTWARE_ARCHITECTURE")
-FRONTEND_SIDE = ("FRONTEND", "FULL_STACK")
-QA_TRIGGERS = ("BEHAVIORAL", "DATA_INTEGRITY", "MIGRATION", "COMPATIBILITY", "USER_IMPACT")
-INFRA_SCOPES = ("INFRASTRUCTURE", "CI_CD", "DEPLOYMENT")
 
 
 class RouteError(Exception):
     pass
-
-
-# --------------------------------------------------------------------------- routing rules
-
-
-def route(work_mode: str, scopes: list[str], triggers: list[dict]) -> dict[str, tuple[str, str, str]]:
-    """Return {agent: (applicability, reason, trigger_source)}."""
-    scope_set = set(scopes)
-    dims = {t["dimension"] for t in triggers}
-    implementing = work_mode in IMPLEMENTING
-    no_code = work_mode in NO_CODE
-    review_only = work_mode == "REVIEW_ONLY"
-    test_only = "TEST_ONLY" in scope_set
-    docs_only = scope_set <= {"DOCUMENTATION", "REQUIREMENTS"}
-    backend = bool(scope_set & {"BACKEND", "FULL_STACK"})
-    frontend = bool(scope_set & set(FRONTEND_SIDE))
-    backend_side = bool(scope_set & set(BACKEND_SIDE))
-
-    def layers_of(dimension: str) -> set[str]:
-        """Layers a trigger applies to; an unqualified trigger applies to every layer in scope."""
-        found: set[str] = set()
-        for trigger in triggers:
-            if trigger["dimension"] == dimension:
-                found |= {trigger["layer"]} if trigger.get("layer") else set(LAYERS)
-        return found
-
-    out: dict[str, tuple[str, str, str]] = {}
-
-    # Validator
-    if no_code:
-        out["validator"] = ("NOT_APPLICABLE", f"{work_mode} work has no implementation to check mechanically.", "")
-    elif docs_only:
-        out["validator"] = ("NOT_TRIGGERED", "Documentation-only change.", "")
-    elif review_only:
-        out["validator"] = ("CONDITIONAL", "Review of existing code; run only if mechanical evidence is requested.", "REVIEW_ONLY")
-    else:
-        out["validator"] = ("REQUIRED", "Implementation, tests or configuration changed; mechanical checks run first.", work_mode)
-
-    # Code reviews
-    for agent, in_scope, label in (
-        ("backend-code-review", backend, "backend"),
-        ("frontend-code-review", frontend, "frontend"),
-    ):
-        if not in_scope:
-            out[agent] = ("NOT_APPLICABLE", f"No {label} scope in this change.", "")
-        elif no_code:
-            out[agent] = ("NOT_APPLICABLE", f"{work_mode} work has no {label} implementation to review.", "")
-        elif test_only:
-            out[agent] = ("NOT_TRIGGERED", f"Test-only change; {label} production behavior is unchanged.", "")
-        elif docs_only:
-            out[agent] = ("NOT_TRIGGERED", "Documentation-only change.", "")
-        elif review_only:
-            out[agent] = ("CONDITIONAL", f"Review-only work; run if a {label} code review was requested.", "REVIEW_ONLY")
-        else:
-            out[agent] = ("REQUIRED", f"{label.capitalize()} production behavior changed.", label.upper())
-
-    # Architecture reviews
-    architecture_layers = layers_of("ARCHITECTURE")
-    for agent, in_scope, layer in (
-        ("backend-architecture-review", backend_side, "backend"),
-        ("frontend-architecture-review", frontend, "frontend"),
-    ):
-        if not in_scope:
-            out[agent] = ("NOT_APPLICABLE", f"No {layer} scope in this change.", "")
-        elif layer == "backend" and "MIGRATION" in dims and not no_code:
-            out[agent] = ("REQUIRED", "Migration seam: compatibility and data ownership need architecture review.", "MIGRATION")
-        elif layer in architecture_layers:
-            if no_code:
-                out[agent] = ("CONDITIONAL", "Design work; validate with architecture skills, review once implemented.", "ARCHITECTURE")
-            else:
-                out[agent] = ("REQUIRED", f"Architecture trigger on the {layer} layer.", "ARCHITECTURE")
-        elif layer == "backend" and "DATA_INTEGRITY" in dims and not no_code:
-            out[agent] = ("CONDITIONAL", "Data-integrity risk; required only if transaction or data ownership changed.", "DATA_INTEGRITY")
-        else:
-            out[agent] = ("NOT_TRIGGERED", f"No architecture trigger on the {layer} layer.", "")
-
-    # QA
-    qa_dims = sorted(dims & set(QA_TRIGGERS))
-    if no_code:
-        out["qa"] = ("NOT_APPLICABLE", f"{work_mode} work has no implemented behavior to test.", "")
-    elif review_only:
-        out["qa"] = ("CONDITIONAL", "Review-only work; run if test-evidence review was requested.", "REVIEW_ONLY")
-    elif test_only:
-        out["qa"] = ("REQUIRED", "Test evidence changed; QA judges whether it is sufficient and meaningful.", "TEST_ONLY")
-    elif qa_dims:
-        out["qa"] = ("REQUIRED", "Accepted behavior or its risk profile changed.", "+".join(qa_dims))
-    else:
-        out["qa"] = ("NOT_TRIGGERED", "No behavioral, data-integrity, migration, compatibility or user-impact trigger.", "")
-
-    # Probe: decided in `required_gates`, which knows the lane and whether the application can be started.
-    out[PROBE] = ("NOT_TRIGGERED", "Nothing starts the application for this change.", "")
-
-    # Performance
-    if "PERFORMANCE" in dims:
-        state = "CONDITIONAL" if no_code else "REQUIRED"
-        out["performance"] = (state, "Performance trigger declared.", "PERFORMANCE")
-    else:
-        out["performance"] = ("NOT_TRIGGERED", "No performance target, measured regression, or performance-sensitive path.", "")
-
-    # Security
-    if "SECURITY" in dims:
-        state = "CONDITIONAL" if work_mode == "DISCOVERY" else "REQUIRED"
-        out["security"] = (state, "Security trigger declared; change size does not reduce this.", "SECURITY")
-    else:
-        out["security"] = ("NOT_TRIGGERED", "No trust-boundary, authorization, tenancy, secret or sensitive-data trigger.", "")
-
-    # Infrastructure
-    infra_sources = sorted((dims & {"INFRASTRUCTURE", "MIGRATION"}) | (scope_set & set(INFRA_SCOPES)))
-    if infra_sources:
-        state = "CONDITIONAL" if no_code else "REQUIRED"
-        out["infrastructure"] = (state, "Infrastructure, CI/CD, deployment or migration-rollout concern.", "+".join(infra_sources))
-    elif "OPERABILITY" in dims:
-        out["infrastructure"] = ("CONDITIONAL", "Operability concern; required only if runtime or deployment changes.", "OPERABILITY")
-    else:
-        out["infrastructure"] = ("NOT_TRIGGERED", "No infrastructure, CI/CD, deployment or migration trigger.", "")
-
-    # Detail Analyst and Reviewer
-    if implementing and not test_only and not docs_only:
-        out["detail-analyst"] = ("REQUIRED", "Cross-artifact completeness before Reviewer.", "PRE_PR_READINESS")
-    else:
-        out["detail-analyst"] = ("CONDITIONAL", "Run only if spec, test or documentation propagation is in question.", "")
-    if implementing and not docs_only:
-        out["reviewer"] = ("REQUIRED", "Integrates gate results before the Final Pre-PR Gate.", "PRE_PR_READINESS")
-    elif no_code:
-        out["reviewer"] = ("NOT_TRIGGERED", f"{work_mode} work is not moving toward a pull request.", "")
-    else:
-        out["reviewer"] = ("CONDITIONAL", "Run if the work is moving toward the pre-PR path.", "")
-    return out
 
 
 def dependencies(states: dict[str, str]) -> dict[str, list[str]]:
@@ -509,11 +273,12 @@ def dependencies(states: dict[str, str]) -> dict[str, list[str]]:
     specialists = [a for a in required if a in SPECIALISTS]
     deps: dict[str, list[str]] = {a: [] for a in AGENTS}
     for agent in specialists:
-        deps[agent] = ["validator"] if "validator" in required else []
+        deps[agent] = [FIRST] if FIRST in required else []
     if PROBE in specialists:  # code that a specialist sends back is not worth starting
         deps[PROBE] = [a for a in specialists if a != PROBE] or deps[PROBE]
-    deps["detail-analyst"] = specialists or (["validator"] if "validator" in required else [])
-    deps["reviewer"] = [a for a in required if a != "reviewer"]
+    if INTEGRATOR:
+        deps[INTEGRATOR] = specialists or ([FIRST] if FIRST in required else [])
+    deps[FINAL] = [a for a in required if a != FINAL]
     return deps
 
 
@@ -657,10 +422,9 @@ def detect_signals(paths: list[str], root: Path | None = None) -> list[dict]:
     """Triggers the change itself shows: from the paths it touches and, with `root`, from the lines it adds."""
     signals = []
     scanned = scan_change(root, paths) if root else {}
-    if scanned.get("risky"):
-        signals.append({"dimension": "SECURITY", "evidence": "the security scan found " + scan.summary(scanned["risky"])})
-    if scanned.get("slow"):
-        signals.append({"dimension": "PERFORMANCE", "evidence": "the scan found " + scan.summary(scanned["slow"])})
+    for kind, (dimension, words) in SCAN_SIGNALS.items():
+        if scanned.get(kind):
+            signals.append({"dimension": dimension, "evidence": words + scan.summary(scanned[kind])})
     for dimension, description, matches in PATH_SIGNALS:
         hits = [p for p in paths if matches(p)]
         if hits:
@@ -790,7 +554,7 @@ def lane(work_mode: str, triggers: list[dict], undo: str = "", hard: list[str] |
     if work_mode in NOT_BUILDING:
         return "NONE", f"{work_mode} work changes nothing"
     design = ", ".join(dict.fromkeys(d for d in dimensions if d in DESIGN_TRIGGERS))
-    if work_mode in ("MIGRATION", "ARCHITECTURE_ONLY"):
+    if work_mode in DESIGN_MODES:
         return "DESIGN", f"{work_mode} work"
     if hard:
         return "DESIGN", "reverting the commit does not undo it: " + "; ".join(hard)
@@ -811,71 +575,11 @@ def parse_undo(raw: str | None) -> str:
     return undo
 
 
-def irreversible(root: Path, paths: list[str], triggers: list[dict]) -> list[str]:
-    """What the changed files show that a revert would not undo."""
-    found = []
-    for path in paths:
-        if not any(matches(path) for dimension, _, matches in PATH_SIGNALS if dimension == "MIGRATION"):
-            continue
-        if UNDO_FILE.search(path) or TEST_PATH.search(path) or not (root / path).is_file():
-            continue
-        text = (root / path).read_text(encoding="utf-8", errors="replace")
-        half = UNDO_HALF.search(text)
-        text = re.sub(r"/\*.*?\*/", " ", text[:half.start()] if half else text, flags=re.S)
-        text = re.sub(r"(--|#|//).*", " ", text)
-        statements = list(dict.fromkeys(" ".join(m.group(0).split()) for m in DESTRUCTIVE.finditer(text)))
-        if statements:
-            found.append(f"{path} changes or removes stored data ({', '.join(statements[:3])})")
-    if any(t["dimension"] == "SECURITY" for t in triggers):
-        access = [p for p in paths if ACCESS_CODE.search(p) and not TEST_PATH.search(p) and not p.endswith((".md", ".txt"))]
-        if access:
-            found.append("the code that decides who may do what changes (" + ", ".join(access[:3]) + ")")
-    return found
-
-
-def probing(work_mode: str, scopes: list[str], triggers: list[dict], lane_name: str, runnable: bool) -> tuple[str, str, str]:
-    """Whether the change is used while it runs: a change of behavior behind an HTTP interface, in a project that says
-    how it is started, on a runtime where a program starts it."""
-    dims = sorted({t["dimension"] for t in triggers} & set(PROBE_TRIGGERS))
-    scope_set = set(scopes)
-    if work_mode not in IMPLEMENTING or scope_set <= {"DOCUMENTATION", "REQUIREMENTS"} or "TEST_ONLY" in scope_set \
-            or not scope_set & {"BACKEND", "FULL_STACK"}:
-        return "NOT_APPLICABLE", "No backend behavior was implemented in this change.", ""
-    if lane_name not in ("SPEC", "DESIGN") or not dims:
-        return "NOT_TRIGGERED", "No behavioral, data-integrity, migration, compatibility or user-impact risk in a SPEC or DESIGN change.", ""
-    if not runnable:
-        return "NOT_TRIGGERED", ("Nobody used the running application: .harness/project.yaml has no confirmed `run:` block, "
-                                 "or this runtime has no program that starts it."), ""
-    return "REQUIRED", "Behavior changed: the application is started and used from outside.", "+".join(dims)
-
-
-def required_gates(work_mode: str, scopes: list[str], triggers: list[dict], lane_name: str, checks_passed: bool,
-                   runnable: bool = False) -> dict[str, tuple[str, str, str]]:
-    """The routing rules, and then less of them for a change that can be taken back.
-
-    Outside the DESIGN lane every gate that judges the code or a declared risk still runs. What goes is the
-    second look at what something else already answers for.
-    """
-    out = route(work_mode, scopes, triggers)
-    out[PROBE] = probing(work_mode, scopes, triggers, lane_name, runnable)
-    if lane_name in ("DESIGN", "NONE"):
-        return out
-    if out["validator"][0] == "REQUIRED" and checks_passed:
-        out["validator"] = ("ALREADY_SATISFIED", "check.py ran every check the project lists on this version, and all pass.", "CHECKS")
-    if out["detail-analyst"][0] == "REQUIRED":
-        out["detail-analyst"] = ("NOT_TRIGGERED", f"{lane_name} lane: Reviewer checks that specification, tests and documentation agree.", "")
-    without = route(work_mode, scopes, [t for t in triggers if t["dimension"] != "MIGRATION"])
-    for agent in ("backend-architecture-review", "infrastructure"):
-        if out[agent][0] == "REQUIRED" and without[agent][0] != "REQUIRED":
-            out[agent] = ("NOT_TRIGGERED", "The migration can be undone; code review and QA judge it, the release gate asks for its rollout.", "")
-    return out
-
-
 def tier(agent: str, lane_name: str) -> str:
     """The model tier a gate runs on for a change in this lane."""
     if agent in DEEP_AGENTS:
         return "deep"
-    if agent == "validator":
+    if agent == FIRST:
         return "standard" if lane_name == "DESIGN" else "fast"
     return "deep" if lane_name == "DESIGN" else "standard"
 
@@ -931,7 +635,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
     print(f"lane: {name}")
     print(f"why: {why}")
     print(f"next: {LANES[name]}")
-    if name == "DESIGN" and not undo and work_mode not in ("MIGRATION", "ARCHITECTURE_ONLY"):
+    if name == "DESIGN" and not undo and work_mode not in DESIGN_MODES:
         print("undo: if none of these is true of the change, run this again with --undo \"<how it is taken back once it is in use>\":")
         for entry, text in HARD_TO_UNDO.items():
             print(f"  {entry}: {text}")
@@ -998,6 +702,7 @@ def build_plan(args: argparse.Namespace, root: Path) -> dict:
         "routing_plan_version": PLAN_VERSION,
         "harness_contract_version": CONTRACT_VERSION,
         "generated_by": "route.py",
+        "pack": PACK,
         "change_identity": {**identity, "changed_files": len(paths)},
         "work_mode": work_mode,
         "scopes": scopes,
@@ -1052,8 +757,11 @@ def validate(plan: dict) -> list[str]:
             problems.append(f"lane is {plan.get('lane')!r} but the work mode and triggers give {expected_lane}")
     agents = plan.get("agents") or []
     listed = [entry.get("agent") for entry in agents if isinstance(entry, dict)]
-    # A plan written before the Probe gate existed does not list it, and is still a plan.
-    if [name for name in listed if name != PROBE] != [name for name in AGENTS if name != PROBE] or listed.count(PROBE) > 1:
+    if plan.get("pack", "software") != PACK:
+        problems.append(f"the plan was written for the {plan.get('pack')} pack and this project has {PACK}. Regenerate it with `route.py plan`.")
+    # A plan written before a gate existed does not list it, and is still a plan.
+    if ([name for name in listed if name not in ADDED_LATER] != [name for name in AGENTS if name not in ADDED_LATER]
+            or any(listed.count(name) > 1 for name in ADDED_LATER)):
         problems.append("agents must list every harness agent exactly once, in order")
     elif not problems:
         expected = required_gates(plan["work_mode"], plan["scopes"], triggers, plan["lane"], bool(plan.get("checks_passed")),
@@ -1082,8 +790,8 @@ def cmd_vocabulary(_: argparse.Namespace) -> int:
     print("\nHARD TO UNDO (a risky change is, unless --undo says how it is taken back; do not use --undo when any of these is true)")
     for name, text in HARD_TO_UNDO.items():
         print(f"  {name}: {text}")
-    print("\nChange size is not a trigger. A one-line change to an authorization check is a SECURITY trigger.")
-    print("Qualify ARCHITECTURE with a layer when only one is affected: --trigger \"ARCHITECTURE@backend=...\"")
+    if VOCABULARY_NOTES:
+        print("\n" + "\n".join(VOCABULARY_NOTES))
     return 0
 
 
@@ -1273,7 +981,7 @@ def judged_digest(root: Path, plan: dict, agent: str) -> str:
     import spec
     sources = plan.get("accepted_behavior_sources") or []
     skipped = set(spec.NOT_ASKED_OF_THE_CODE) - ({"Design"} if agent in ARCHITECTURE_REVIEWS else set())
-    if any(e["agent"] == "infrastructure" and e["applicability"] == "REQUIRED" for e in plan["agents"]):
+    if any(e["agent"] == OWNS_ROLLOUT and e["applicability"] == "REQUIRED" for e in plan["agents"]):
         skipped.add("Rollout")
     digest = hashlib.sha256()
     for path in change_identity(root)[1]:
@@ -1386,11 +1094,11 @@ def next_step(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
     gates = load_gates(root, runtime)
     current = {a: r["decision"] for a, r in gates.items() if r.get("change_identity") == identity["value"]}
     groups = [
-        [a for a in required if a == "validator"],
+        [a for a in required if a == FIRST],
         [a for a in required if a in SPECIALISTS and a != PROBE],
         [a for a in required if a == PROBE],  # an application is started for it, so not for code that is sent back
-        [a for a in required if a == "detail-analyst"],
-        [a for a in required if a == "reviewer"],
+        [a for a in required if a == INTEGRATOR],
+        [a for a in required if a == FINAL],
     ]
     stages = [group for group in groups if group]
     for index, stage in enumerate(stages):
@@ -1450,7 +1158,7 @@ def unaccepted_risks(root: Path, runtime: str) -> list[list[tuple[str, str]]]:
     accepted = [(a["agent"], a["risk"]) for a in state.get("accepted_risks", [])]
     waiting = {key: risk for key, risk in reported_risks(root, runtime).items() if risk not in accepted}
     groups = []
-    for same in state.get("gates", {}).get("reviewer", {}).get("same_risks", []):
+    for same in state.get("gates", {}).get(FINAL, {}).get("same_risks", []):
         members = [key for item in same for key, risk in waiting.items() if risk == tuple(item)]
         if members:
             groups.append([(key, waiting.pop(key)[1]) for key in dict.fromkeys(members)])
@@ -1559,7 +1267,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     report = (root / args.report) if not Path(args.report).is_absolute() else Path(args.report)
     if not report.is_file() or not report.read_text(encoding="utf-8", errors="replace").strip():
         raise RouteError(f"report {args.report} does not exist or is empty")
-    if args.agent == "validator" and args.decision == "CHANGES_REQUIRED" and every_check_passes(root, identity):
+    if args.agent == FIRST and args.decision == "CHANGES_REQUIRED" and every_check_passes(root, identity):
         raise RouteError(
             "validator: CHANGES_REQUIRED was not recorded. Every check the project lists passes on this version of the change, "
             "and the Validator's decision is what the checks say.\n"
@@ -1574,9 +1282,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
         raise RouteError("PASS takes no --condition; use PASS_WITH_CONDITIONS")
     hard = [parse_hard_to_undo(raw) for raw in args.hard_to_undo or []]
     risks = list(dict.fromkeys(" ".join(risk.split()) for risk in args.risk or [] if risk.strip()))
-    if args.same_risk and args.agent != "reviewer":
-        raise RouteError("--same-risk is for reviewer, the gate that reads the reports of the others")
-    others, taken = {key: risk for key, risk in reported_risks(root, args.runtime).items() if risk[0] != "reviewer"}, set()
+    if args.same_risk and args.agent != FINAL:
+        raise RouteError(f"--same-risk is for {FINAL}, the gate that reads the reports of the others")
+    others, taken = {key: risk for key, risk in reported_risks(root, args.runtime).items() if risk[0] != FINAL}, set()
     same = [parse_same_risk(raw, others, taken) for raw in args.same_risk or []]
     try:
         shown = report.resolve().relative_to(root).as_posix()
@@ -1731,9 +1439,8 @@ def pillars(root: Path, runtime: str) -> list[str]:
     lines = []
     for name, judges, triggers in PILLARS:
         ran = [f"{agent} {gates[agent]['decision']}" for agent in required if agent in judges and agent in gates]
-        scanned = {"security": "added lines scanned for secrets and risky patterns; ",
-                   "performance": "added lines scanned for queries in loops and unbounded reads; "}.get(name, "")
-        if name == "quality":
+        scanned = PILLAR_NOTES.get(name, "")
+        if name == CHECKS_PILLAR:
             identity, paths = change_identity(root)
             ran += [summary for summary in (checks(root, identity)[1], refactoring(root, identity)[1],
                                             mutation(root, identity, paths)[2]) if summary]

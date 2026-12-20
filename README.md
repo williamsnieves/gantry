@@ -343,6 +343,15 @@ An entry is one row: a `decision` (what was chosen and what was rejected), a `ri
 
 It does not find two entries that contradict each other, and it is not a search over everything the project ever wrote: it is a short list of what must not be undone by accident.
 
+## The core and the domain pack
+
+What the harness knows about software is in one file, `.harness/pack/pack.py`: the gates, the work modes, scopes and risk triggers a change is classified with, what puts a change in the DESIGN lane, what reverting a commit does not undo, the signals read from the changed files, and the rules that decide which gates a change needs. `route.py` loads it and knows nothing else about the domain. The plan, the lanes, the order of the stages, the record of the gates, the risks a person accepts, the learned rules, the decisions and the final gate are the same for every pack.
+
+A pack is a Python module with no imports from the harness. The names `route.py` reads are listed at the end of the software pack; `tests/packs/notes/pack.py` is the smallest one, three gates for short texts, and `tests/test_pack.py` runs a change through it from the plan to the final gate. A plan records the pack it was written for, and one written for another pack is refused.
+
+- **It is code, so it is protected like the scripts.** `.harness/pack/` is part of the harness: an agent's edit is denied, and a change that edits it carries a condition at the final gate.
+- **Not yet separated:** the contracts of the gates (`.harness/agents/`), the skills, the scan of added lines, mutation testing and the Probe gate's way of starting an application are still the software ones, and some messages of the core still use software words. There is one pack to install; choosing one at install time comes with the second.
+
 ## Are the skills worth reading? A linter for them
 
 ```bash
@@ -622,6 +631,7 @@ python3 tests/test_skill_lint.py      # skill linter, and the catalogue against 
 python3 tests/test_release.py         # release gate and release record
 python3 tests/test_learn.py           # rules learned from incidents
 python3 tests/test_decide.py          # decisions, accepted risks and what was left out, given to later changes
+python3 tests/test_pack.py            # the core with a pack that has nothing of software in it
 python3 tests/test_eval_scoring.py    # scenario scorer
 python3 tests/test_route.py           # deterministic router
 python3 tests/test_hook.py            # pre-tool-use guard
