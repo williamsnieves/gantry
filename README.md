@@ -319,6 +319,30 @@ A rule is one row of `docs/learned.md`: when a change touches these paths, add t
 
 This is the project's memory of its own mistakes. It routes a reviewer to where a mistake was made; it does not tell the reviewer the answer, and it learns only from what a person recorded.
 
+## What the project decided
+
+A decision lives in the `## Design` of a specification that was merged months ago, and a risk a person accepted lives in the record of one review. The next change to the same code sees neither, so it decides again, or builds on something that was left out on purpose. `docs/decisions.md` keeps the few that a later change must be told.
+
+```bash
+python3 .harness/bin/decide.py propose     # candidates from the change reviewed last; name a specification for an earlier one
+python3 .harness/bin/decide.py add --kind decision --path shared/src/format.ts \
+    --what "Amounts are formatted from a table. Rejected: Intl.NumberFormat, its output varies with the runtime" \
+    --from "docs/specs/group-currency.md#Design" --expires "until shared/src/format.ts changes"
+python3 .harness/bin/decide.py about apps/api/src/groups/   # before building: what applies there
+python3 .harness/bin/decide.py check       # entries that stopped holding
+python3 .harness/bin/decide.py add --replaces D-3 --expires "until 2027-06-01"   # read again and recorded as it is now
+python3 .harness/bin/decide.py remove D-3
+```
+
+An entry is one row: a `decision` (what was chosen and what was rejected), a `risk` a person accepted, or something `left-out` on purpose; the paths it applies to; where it comes from; the commit it was recorded at; and when it expires.
+
+- **Only what a person approved, and a person picks.** `propose` reads specifications approved with `spec.py approve` and risks accepted with `route.py accept`, and writes nothing. On Claude Code the hook asks you to confirm `decide.py add` and `remove` and denies an agent's edit of the file; on every runtime a change that edits it carries a condition at the final gate.
+- **A change is given what it touches.** `route.py plan` puts in the plan the entries whose paths the change touches, 8 at most, and the gates read them. A change that goes against a decision without saying so is a finding. Something left out or accepted earlier was accepted for that change: a gate that sees this one build on it reports it as a risk, `Left out earlier:`, for a person to accept again.
+- **An entry expires by itself.** Its paths are gone, its commit is not in the history, the section it was taken from was edited, or its condition is met: `until 2027-06-01`, `until <path> changes`. Any other condition is a sentence the gates are asked about. An expired entry is still given to the change that touches it, marked, and the final gate carries a condition until a person reads it again. `gantry doctor` runs the check.
+- **It is the project's.** A table you review in pull requests and edit by hand; the paths can be any files, code or not.
+
+It does not find two entries that contradict each other, and it is not a search over everything the project ever wrote: it is a short list of what must not be undone by accident.
+
 ## Are the skills worth reading? A linter for them
 
 ```bash
@@ -477,6 +501,9 @@ BUILD
     every runtime: a rule in docs/learned.md adds its risk trigger to the routing plan of any change that touches its paths, and the routed gate reads the lesson; the final gate carries a condition when a change edits the rules
     with hooks: an agent's edit of the rules is denied (not in the lean profile), and `learn.py add` asks the person to confirm
 REVIEW
+  what the project decided, accepted or left out reaches the change that touches it, and is not followed once it stopped holding
+    every runtime: a row of docs/decisions.md names its paths, the commit it was recorded at and when it expires; `route.py plan` puts in the plan the rows the change touches, at most 8, and the gates read them; one whose paths, commit, source or condition no longer hold is given marked as expired, and the final gate carries a condition for it
+    with hooks: an agent's edit of the file is denied (not in the lean profile), and `decide.py add` and `decide.py remove` ask the person to confirm
   a change of behavior is used while it runs, not only read, when the project says how its application is started
     every runtime: the Probe gate is required for a SPEC or DESIGN change with a behavior or data risk once a person confirmed the `run:` block of .harness/project.yaml; `review.py` starts the application with temporary data, records every request, and gives the gate no result when it made none; without the block the final gate notes that nobody used the application
     with hooks: the gate can only run `curl` against the address it was given
@@ -594,6 +621,7 @@ python3 tests/test_review.py          # the program that runs the review, agains
 python3 tests/test_skill_lint.py      # skill linter, and the catalogue against its baseline
 python3 tests/test_release.py         # release gate and release record
 python3 tests/test_learn.py           # rules learned from incidents
+python3 tests/test_decide.py          # decisions, accepted risks and what was left out, given to later changes
 python3 tests/test_eval_scoring.py    # scenario scorer
 python3 tests/test_route.py           # deterministic router
 python3 tests/test_hook.py            # pre-tool-use guard

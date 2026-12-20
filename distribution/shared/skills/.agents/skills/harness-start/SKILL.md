@@ -10,7 +10,7 @@ You build; the harness decides how much has to be settled first and checks the r
 ## 1. Understand
 
 - Read `docs/conventions.md` and `.harness/project.yaml` when they exist. If `docs/conventions.md` is missing, say so once and suggest the `harness-onboard` skill; do not stop for it.
-- Read the code the request touches.
+- Read the code the request touches. When `docs/decisions.md` exists, run `python3 .harness/bin/decide.py about <the paths you expect to change>`: it prints what the project decided, accepted or left out there. Build on a decision instead of deciding it again; when the request goes against one, tell the user which before you design. An entry marked `EXPIRED` is checked against the code, not followed.
 - If the code already does what is asked, on this branch or on the main one, say so now and stop: show where it is, and ask what the user wants changed. Do not ask your other questions, write a specification, ask for an approval or start a review for work that is already there. A session opened in the wrong folder looks like this.
 - Ask the user only what would change what you build, in one message, five questions at most, each with the answer you would assume. If nothing is unclear, ask nothing.
 

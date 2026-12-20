@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import decide  # noqa: E402
 import live  # noqa: E402
 import scan  # noqa: E402
 
@@ -66,7 +67,7 @@ KEEPABLE = JUDGE_CODE + ARCHITECTURE_REVIEWS
 # Files that describe the product to people. The conventions and the learned rules are not here: code is judged by them.
 PROSE_NAMES = ("README", "CHANGELOG", "CHANGES", "HISTORY", "CONTRIBUTING")
 PROSE_SUFFIXES = (".md", ".rst", ".txt", ".adoc")
-JUDGED_BY = ("docs/conventions.md", "docs/learned.md")
+JUDGED_BY = ("docs/conventions.md", "docs/learned.md", "docs/decisions.md")
 APPLICABILITY = ("REQUIRED", "CONDITIONAL", "NOT_APPLICABLE", "NOT_TRIGGERED", "ALREADY_SATISFIED", "BLOCKED")
 
 WORK_MODES = {
@@ -277,6 +278,11 @@ GUARDRAILS = (
     ("build", "a mistake this project already made is looked for where it was made",
      "a rule in docs/learned.md adds its risk trigger to the routing plan of any change that touches its paths, "
      "and the routed gate reads the lesson; the final gate carries a condition when a change edits the rules", "an agent's edit of the rules is denied (not in the lean profile), and `learn.py add` asks the person to confirm"),
+    ("review", "what the project decided, accepted or left out reaches the change that touches it, and is not followed once it stopped holding",
+     "a row of docs/decisions.md names its paths, the commit it was recorded at and when it expires; `route.py plan` puts in the plan "
+     "the rows the change touches, at most 8, and the gates read them; one whose paths, commit, source or condition no longer hold "
+     "is given marked as expired, and the final gate carries a condition for it",
+     "an agent's edit of the file is denied (not in the lean profile), and `decide.py add` and `decide.py remove` ask the person to confirm"),
     ("review", "a change of behavior is used while it runs, not only read, when the project says how its application is started",
      "the Probe gate is required for a SPEC or DESIGN change with a behavior or data risk once a person confirmed the `run:` block of "
      ".harness/project.yaml; `review.py` starts the application with temporary data, records every request, and gives the gate no "
@@ -350,6 +356,8 @@ def protection(path: str) -> tuple[str, str] | None:
         return "harness", "it is written only by .harness/bin/route.py"
     if path == LEARNED_FILE:
         return "quality-config", "it holds the rules this project learned, which decide how a change is routed"
+    if path == decide.DECISIONS_FILE:
+        return "quality-config", "it holds what this project decided, which later changes are judged by"
     if name in QUALITY_CONFIG_NAMES or name.startswith(QUALITY_CONFIG_PREFIXES) or path.startswith(QUALITY_CONFIG_DIRS):
         return "quality-config", "it configures the checks (lint, types, tests, CI) that judge this work"
     return None
@@ -983,6 +991,7 @@ def build_plan(args: argparse.Namespace, root: Path) -> dict:
     checks_passed = every_check_passes(root, identity)
     runnable = args.runtime in PROBE_RUNTIMES and live.confirmed(root)
     decisions = required_gates(work_mode, scopes, triggers, lane_name, checks_passed, runnable)
+    decided, more_decided = decide.for_change(root, paths)
     states = {agent: decisions[agent][0] for agent in AGENTS}
     deps = dependencies(states)
     plan = {
@@ -1000,6 +1009,8 @@ def build_plan(args: argparse.Namespace, root: Path) -> dict:
         "runnable": runnable,
         "dismissed_signals": dismissed,
         "accepted_behavior_sources": list(args.behavior_source or []),
+        "decided_earlier": decided,
+        "decided_earlier_not_given": more_decided,
         "existing_gate_results": [],
         "agents": [
             {
@@ -1108,6 +1119,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
     for trigger in plan["risk_triggers"]:
         if trigger["source"] == "detected":
             print(f"Added from the changed files: {trigger['dimension']} ({trigger['evidence']})")
+    for entry in plan["decided_earlier"]:
+        print(f"Decided earlier, about files this change touches: {decide.describe(entry)}")
+    if plan["decided_earlier_not_given"]:
+        print(f"Note: {plan['decided_earlier_not_given']} more entries of {decide.DECISIONS_FILE} apply and are not given to the gates; "
+              "`python3 .harness/bin/decide.py about <path>` prints them")
     models = configured_models(root, args.runtime)
     for entry in plan["agents"]:
         on = ""
@@ -1657,6 +1673,11 @@ def readiness(root: Path, runtime: str) -> tuple[str, list[str], list[str]]:
     unspecified = missing_specification(plan, root)
     if unspecified:
         conditions.append(unspecified)
+    for entry in decide.for_change(root, paths)[0]:
+        if entry["expired"]:
+            conditions.append(f"{entry['id']} of {decide.DECISIONS_FILE} applies to files this change touches and no longer holds as recorded: "
+                              f"{entry['expired']}; a person reads it again and runs `python3 .harness/bin/decide.py add --replaces "
+                              f"{entry['id']}`, or `decide.py remove {entry['id']}`")
     scanned = scan_change(root, paths)
     if scanned["secret"]:
         blockers.append("the change adds what looks like a secret: " + scan.summary(scanned["secret"]) +

@@ -163,6 +163,11 @@ out, _ = gantry("doctor", "--project", plain)
 assert "not a git repository" not in out and "not ignored by git" not in out, out
 assert "gates run on fast=haiku; the hook launches each gate on it" in out and "unknown tier quick" in out, out
 assert "docs/conventions.md does not pass its check" in out, out
+assert "docs/decisions.md" not in out, out
+(plain / "docs/decisions.md").write_text("| D-1 | decision | `gone/` | a table formats every amount | | 0123abc | until 2099-01-01 |\n")
+out, _ = gantry("doctor", "--project", plain)
+assert "docs/decisions.md: 1 entry stopped holding or cannot be read: D-1 expired" in out and "decide.py check" in out, out
+(plain / "docs/decisions.md").unlink()
 # An installation older than the CLI, a script that cannot run, and a missing file.
 stale.write_text("raise SystemExit('boom')\n")
 state = json.loads((plain / ".harness/install-state.json").read_text())
