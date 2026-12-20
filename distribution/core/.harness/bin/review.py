@@ -228,7 +228,7 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
         parts.append(block("decided-earlier", "\n".join(decide.describe(entry) for entry in plan["decided_earlier"])))
         parts.append(DECIDED)
     parts.append(block("change", difference(root, base, tree, included) or "(no difference against the base)"))
-    if agent in ("detail-analyst", "reviewer"):
+    if agent in (route.INTEGRATOR, route.FINAL):
         for entry in plan["agents"]:
             result = gates.get(entry["agent"])
             if entry["applicability"] != "REQUIRED" or entry["agent"] == agent or not result:
@@ -252,16 +252,18 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
             parts.append((EARLIER_EDITED if edited else EARLIER) % {"seed": name})
             if live.seed_notes(root) and not edited:
                 parts.append(block("what-the-data-holds", live.seed_notes(root)))
-    survivors = (mutate.load_result(root) or {}) if agent == "qa" and mutate.enabled(root) else {}
+    survivors = (mutate.load_result(root) or {}) if agent == route.MUTANTS and mutate.enabled(root) else {}
     if survivors.get("change") == identity and survivors.get("survived"):
         parts.append(block("mutants-the-tests-did-not-notice", "\n".join(mutate.describe(m) for m in survivors["survived"])))
         parts.append("For each of those, say in the report whether the changed line behaves the same (then no test can tell them apart, "
                      "and nothing is owed) or which test is missing (then it is a finding).\n")
-    risks = [f"- {key}: {text}" for key, (by, text) in route.reported_risks(root, runtime).items() if by != "reviewer"]
-    if agent == "reviewer" and risks:
+    risks = [f"- {key}: {text}" for key, (by, text) in route.reported_risks(root, runtime).items() if by != route.FINAL]
+    if agent == route.FINAL and risks:
         parts.append(REVIEWER_RISKS % "\n".join(risks))
-    if agent == "reviewer" and not any(e["agent"] == "detail-analyst" and e["applicability"] == "REQUIRED" for e in plan["agents"]):
-        parts.append("The plan does not require Detail Analyst: check as well that the specification, the tests and the documentation agree with the code.\n")
+    without = getattr(route.pack, "WITHOUT_INTEGRATOR", "")
+    if (agent == route.FINAL and route.INTEGRATOR and without
+            and not any(e["agent"] == route.INTEGRATOR and e["applicability"] == "REQUIRED" for e in plan["agents"])):
+        parts.append(without)
     entries = "\n".join(f"  - `{name}`: {text}" for name, text in route.HARD_TO_UNDO.items())
     parts.append(ANSWER % {"dimensions": ", ".join(route.TRIGGERS), "example": ', "hard_to_undo": {}' if lighter else "",
                            "undo": HARD_TO_UNDO % entries if lighter else ""})
@@ -340,7 +342,7 @@ def launch_claude(root: Path, agent: str, prompt: str, model: str | None, limit:
     """One gate as its own Claude Code process. Returns {text, cost, turns} or raises ReviewError."""
     command = [
         "claude", "-p", "--agent", agent, "--output-format", "json",
-        "--allowedTools", "Read", "Grep", "Glob", *(CHECK_COMMANDS if agent == "validator" else ()), *(PROBE_COMMANDS if url else ()),
+        "--allowedTools", "Read", "Grep", "Glob", *(CHECK_COMMANDS if agent == route.FIRST else ()), *(PROBE_COMMANDS if url else ()),
         "--disallowedTools", "Write", "Edit", "NotebookEdit", "Agent", "Task", "WebFetch", "WebSearch",
         "--permission-mode", "default",
         # The project's own configuration and hooks; no personal settings and no MCP servers.
@@ -546,7 +548,7 @@ class Review:
             error, verdict = done.get("error"), {}
             if not error:
                 try:
-                    verdict, report = verdict_of(done["text"], agent == "reviewer" and self.asked())
+                    verdict, report = verdict_of(done["text"], agent == route.FINAL and self.asked())
                     if not edited:
                         self.record(agent, verdict, report)
                 except ReviewError as problem:
@@ -573,7 +575,7 @@ class Review:
 
     def asked(self) -> bool:
         return any(result.get("conditions") or result.get("risks") for name, result in route.load_gates(self.root, self.runtime).items()
-                   if name != "reviewer")
+                   if name != route.FINAL)
 
     def record(self, agent: str, verdict: dict, report: str) -> None:
         path = self.folder / "artifacts" / f"{agent}-report.md"
@@ -584,8 +586,8 @@ class Review:
         if verdict["decision"] == "PASS_WITH_CONDITIONS":
             arguments += [f"--condition={text}" for text in verdict["conditions"]]
         arguments += [f"--risk={text}" for text in verdict["risks"]]
-        if agent == "reviewer":
-            known, taken = {k: r for k, r in route.reported_risks(self.root, self.runtime).items() if r[0] != "reviewer"}, set()
+        if agent == route.FINAL:
+            known, taken = {k: r for k, r in route.reported_risks(self.root, self.runtime).items() if r[0] != route.FINAL}, set()
             for group in verdict["same_risk"]:
                 try:
                     route.parse_same_risk(group, known, taken)
