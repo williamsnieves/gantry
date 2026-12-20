@@ -66,6 +66,7 @@ WRITERS = ("rm", "mv", "tee", "touch", "truncate")  # every path they name is wr
 APPROVE = re.compile(r"\bspec\.py[\"']?\s+approve\b")
 ACCEPT = re.compile(r"\broute\.py[\"']?\s+accept\b")
 LEARN = re.compile(r"\blearn\.py[\"']?\s+(?:add|remove)\b")
+DECIDE = re.compile(r"\bdecide\.py[\"']?\s+(?:add|remove)\b")
 SUBAGENT_TOOLS = ("Agent", "Task")
 REPORT = re.compile(r"\.harness/runtime/([a-z]+)/artifacts/([a-z-]+)-report\.md")
 ASK_USER = "If the change is really needed, stop and ask the user to make it or to approve it; do not work around this."
@@ -231,6 +232,9 @@ def confirm(event: dict) -> str | None:
     if LEARN.search(str((event.get("tool_input") or {}).get("command") or "")):
         return ("Gantry: this changes the rules this project learned, which decide how later changes are routed. "
                 "Confirm only if the rule and the paths it applies to are what you want.")
+    if DECIDE.search(str((event.get("tool_input") or {}).get("command") or "")):
+        return ("Gantry: this changes what this project has on record as decided, which reviewers judge later changes by. "
+                "Confirm only if the entry, the paths it applies to and when it expires are what you want.")
     return None
 
 

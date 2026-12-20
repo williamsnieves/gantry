@@ -981,6 +981,7 @@ def cmd_doctor(args):
         ".harness/bin/review.py",
         ".harness/bin/live.py",
         ".harness/bin/learn.py",
+        ".harness/bin/decide.py",
         ".harness/bin/githook.py",
         ".harness/core/pre-pr/FINAL-PRE-PR-GATE.md",
         ".harness/agents/reviewer/AGENT.md",
@@ -1147,6 +1148,14 @@ def cmd_doctor(args):
             warnings.append((f"docs/conventions.md was last changed when the project had {outgrown[0]} source files; it has {outgrown[1]} now, "
                              "and reviewers judge the code against it.",
                              "read it against the code as it is, or run the harness-onboard skill to write it again"))
+
+        if (project / "docs/decisions.md").is_file() and shutil.which("python3"):
+            code, out = script(project, "decide.py", "check")
+            if code != 0:
+                lines = [line.strip() for line in out.splitlines()[1:]]
+                warnings.append((f"docs/decisions.md: {len(lines)} entr{'y' if len(lines) == 1 else 'ies'} stopped holding or cannot be read: "
+                                 + "; ".join(line.split(". Read it again")[0] for line in lines[:3]),
+                                 "python3 .harness/bin/decide.py check"))
 
         # Which model runs the gates.
         mapped = models_by_runtime(project)
