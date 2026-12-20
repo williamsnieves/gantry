@@ -1124,6 +1124,14 @@ def cmd_doctor(args):
             elif not re.search(r"^  confirmed:\s*[\"']?true", run, re.M):
                 warnings.append((f"The `run:` block of {PROJECT_FILE} is not confirmed, so the Probe gate does not run.",
                                  "read its commands, correct them, set `confirmed: true`, then try it with `python3 .harness/bin/live.py check`"))
+            else:
+                seed = re.search(r"^  seed:\s*[\"']?([^\"'#\n]+?)[\"']?\s*(?:#.*)?$", run, re.M)
+                if not seed:
+                    notes.append(("The Probe gate starts the application with no data, so it cannot see what a change does to records that were already there.",
+                                  "add `seed: \".harness/probe-data\"` to the `run:` block and run `python3 .harness/bin/live.py keep`"))
+                elif not (project / seed.group(1)).is_dir():
+                    warnings.append((f"`seed` in the `run:` block names {seed.group(1)}, which is not a directory, so the Probe gate cannot start the application.",
+                                     "create it with `python3 .harness/bin/live.py keep`, or remove the line"))
 
         # What reviewers read first.
         if not (project / "docs/conventions.md").is_file():

@@ -15,6 +15,7 @@ The other gates read. You use. A reviewer reading a delete handler and a create 
 
 - The change and its specification, with the risks declared for it.
 - The address of the application, already running. A program started it from this version of the change, with data that is temporary and starts as the project's setup leaves it.
+- Sometimes, data that an earlier version of the application wrote, with a note of what it holds. Those records were there before the change: read them back before anything else, because what a change does to data it did not create is seen nowhere else. A record that reads differently, or no longer reads, without the specification saying so is a finding. When you are given none, say in the report that records from before the change were not observed.
 
 If you were given no address, nothing started the application for you. Answer `BLOCKED` and say so: only `.harness/bin/review.py` can run this gate. Never start the application yourself.
 

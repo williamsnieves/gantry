@@ -207,11 +207,12 @@ run:
     DATABASE_PATH: "{data}/app.db"
 ```
 
-`{port}` is the port it must listen on and `{data}` a directory that is empty at the start and deleted at the end. `gantry inspect --write` proposes the block when it sees how the project is served, with `confirmed: false`, and keeps yours afterwards. Nothing is started until you have read the commands and set `confirmed: true`; `python3 .harness/bin/live.py check` then starts it, makes one request and stops it.
+`{port}` is the port it must listen on and `{data}` a directory that is deleted at the end. `gantry inspect --write` proposes the block when it sees how the project is served, with `confirmed: false`, and keeps yours afterwards. Nothing is started until you have read the commands and set `confirmed: true`; `python3 .harness/bin/live.py check` then starts it, makes one request and stops it.
 
 - **When it runs:** for a `SPEC` or `DESIGN` change to a backend with a behavior, data-integrity, migration, compatibility or user-impact trigger, after the other specialists passed. Without a confirmed block the final gate notes that nobody used the application.
 - **Who starts what:** `review.py` starts the application on a free port with temporary data and stops it whatever happens. The gate starts nothing and may only run `curl` against the address it is given.
 - **What counts as evidence:** every request and its answer is recorded in `.harness/runtime/<tool>/artifacts/probe-requests.jsonl`. A gate that made no request has no result.
+- **Records that were already there:** an application that starts empty never shows what a change does to data written before it. Add `seed: ".harness/probe-data"` to the block and run `python3 .harness/bin/live.py keep`: it starts the application, waits while you create some records, and keeps what the application stored in that directory. Say in its `NOTES.md` how each record is found (links, names, ids) and commit both. From then on the application starts from a copy of it, a later migration runs over it, and the gate reads those records back first. Data that the change itself edits is not counted as earlier data.
 - **A defect that was already there:** the gate uses the whole application, so it can meet a defect the change did not cause. When the same requests would fail the same way without the change, it is reported as a risk for a person to accept or have fixed apart, and the change is not held back.
 - **Limits:** HTTP interfaces only, no browser yet; Claude Code only, because the other tools have no program that runs the review; the application runs with your environment and can reach whatever it reaches from your machine, so point its data and its outgoing calls somewhere safe in `env`.
 
