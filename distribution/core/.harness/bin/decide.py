@@ -54,7 +54,8 @@ HEADER = (
     "# Decisions\n\n"
     "What this project decided, the risks a person accepted and what was left out on purpose. When a change touches the\n"
     "paths of an entry, `.harness/bin/route.py plan` gives it to the gates. Added with `.harness/bin/decide.py add`;\n"
-    "`decide.py check` says which entries stopped holding. A path ending in `/` is a folder; `*` matches within a name.\n\n"
+    "`decide.py check` says which entries stopped holding. A path ending in `/` is a folder; `*` matches within a name.\n"
+    "Before building, ask for what applies with `.harness/bin/decide.py about <path>` instead of reading the whole table.\n\n"
     "| Id | Kind | Applies to | What | From | Commit | Expires when |\n"
     "|---|---|---|---|---|---|---|\n"
 )
@@ -256,12 +257,30 @@ def proposals(root: Path, named: list[str]) -> list[dict]:
     return out
 
 
+def revisited(root: Path, named: list[str]) -> list[tuple[dict, str]]:
+    """(entry, specification) for every entry that an approved specification of those changes names by its id."""
+    import route
+    known = {entry["id"]: entry for entry in entries(root)}
+    out = []
+    for source in named or current_change(root)[0]:
+        source = Path(source).as_posix().lstrip("./")
+        if (root / source).is_file() and route.approved(root, source):
+            text = (root / source).read_text(encoding="utf-8", errors="replace")
+            out += [(known[name], source) for name in dict.fromkeys(re.findall(r"\bD-\d+\b", text)) if name in known]
+    return out
+
+
 # --------------------------------------------------------------------------- commands
 
 
 def cmd_propose(args: argparse.Namespace) -> int:
     root = Path(args.project).resolve()
     found = proposals(root, args.spec)
+    for entry, source in revisited(root, args.spec):
+        print(f"DECIDE: {source} names {entry['id']} [{entry['kind']}]: {entry['what']}\n"
+              f"  If the change replaced it or made it untrue, the table still says the old thing. A person says which: "
+              f"`decide.py add --replaces {entry['id']} --what \"<what holds now>\" --from \"{source}#<Section>\"`, "
+              f"or `decide.py remove {entry['id']}`. If it only builds on it, nothing is owed.")
     if not found:
         print("DECIDE: NOTHING TO PROPOSE (" + ("what those specifications decide is recorded already" if args.spec else
               "the change reviewed last has no approved specification and no accepted risk that is not recorded already; "

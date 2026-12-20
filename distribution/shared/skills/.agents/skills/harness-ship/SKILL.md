@@ -42,7 +42,7 @@ Record `SHIPPED` only for something you or the user saw working in production. I
 
 The record is a file of the project and has to be committed. With a remote it goes in a pull request. With no remote, add `--commit` and the command commits `docs/releases.md` by itself, on the branch the change was merged into. Conditions the release check still carried are written into the record's line and printed as `left open:`; tell the user which they are.
 
-After a change with a specification shipped, run `python3 .harness/bin/decide.py propose` and show the user what it prints: what the specification decided, left out and accepted, and the risks they accepted at the review. Most candidates are not worth keeping. The user picks the ones a later change must not undo by accident, and says where each applies and when it stops holding; run the `decide.py add` command only with their answer, and never write `docs/decisions.md` yourself.
+After a change with a specification shipped, run `python3 .harness/bin/decide.py propose` and show the user what it prints: what the specification decided, left out and accepted, and the risks they accepted at the review. When it says the specification names an entry, ask the user whether the change replaced it, and run the `decide.py add --replaces` or `decide.py remove` it prints only with their answer: an entry the change made untrue misleads the next one. Most candidates are not worth keeping. The user picks the ones a later change must not undo by accident, and says where each applies and when it stops holding; run the `decide.py add` command only with their answer, and never write `docs/decisions.md` yourself.
 
 ## 4. When it goes wrong
 

@@ -10,7 +10,7 @@ You build; the harness decides how much has to be settled first and checks the r
 ## 1. Understand
 
 - Read `docs/conventions.md` and `.harness/project.yaml` when they exist. If `docs/conventions.md` is missing, say so once and suggest the `harness-onboard` skill; do not stop for it.
-- Read the code the request touches. When `docs/decisions.md` exists, run `python3 .harness/bin/decide.py about <the paths you expect to change>`: it prints what the project decided, accepted or left out there. Build on a decision instead of deciding it again; when the request goes against one, tell the user which before you design. An entry marked `EXPIRED` is checked against the code, not followed.
+- Read the code the request touches. When `docs/decisions.md` exists, run `python3 .harness/bin/decide.py about <the paths you expect to change>`: it prints what the project decided, accepted or left out there, and which entries expired. Ask for it this way and do not read the table itself: the command gives only what applies, and the table does not say what expired. Build on a decision instead of deciding it again; when the request goes against one, tell the user which before you design. An entry marked `EXPIRED` is checked against the code, not followed.
 - If the code already does what is asked, on this branch or on the main one, say so now and stop: show where it is, and ask what the user wants changed. Do not ask your other questions, write a specification, ask for an approval or start a review for work that is already there. A session opened in the wrong folder looks like this.
 - Ask the user only what would change what you build, in one message, five questions at most, each with the answer you would assume. If nothing is unclear, ask nothing.
 
@@ -64,6 +64,8 @@ What a reader might expect and will not get.
 ## Open questions
 None, or what is still undecided.
 ```
+
+When the change replaces an entry of `docs/decisions.md` or makes it untrue, name its id (`D-3`) in the specification, where it says what is chosen instead, and tell the user that the entry will be replaced or removed once the change ships. Do not edit the table yourself.
 
 Each slice cuts through every layer it needs and can be reviewed alone; a slice is not "the backend" followed by "the frontend". Then run `python3 .harness/bin/spec.py check docs/specs/<short-name>.md --lane <LANE>` and fix what it reports.
 
