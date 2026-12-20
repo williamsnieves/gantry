@@ -260,6 +260,13 @@ out, _ = gantry("inspect", "--write", "--project", served)
 assert "run: proposed" not in out and (served / ".harness/project.yaml").read_text() == mine
 out, _ = gantry("doctor", "--project", served)
 assert "is not confirmed" not in out and "has no `run:` block" not in out, out
+assert "starts the application with no data" in out and "live.py keep" in out, out
+(served / ".harness/project.yaml").write_text(mine.replace("  command:", '  seed: ".harness/probe-data"  # kept by hand\n  command:'))
+out, _ = gantry("doctor", "--project", served)
+assert "names .harness/probe-data, which is not a directory" in out and "starts the application with no data" not in out, out
+(served / ".harness/probe-data").mkdir()
+out, _ = gantry("doctor", "--project", served)
+assert "probe-data" not in out, out
 assert "has no `run:` block" in gantry("doctor", "--project", plain)[0]
 
 # Doctor says when what the installation recorded is no longer what the project is.

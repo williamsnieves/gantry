@@ -2,6 +2,7 @@
 """Start the project's application for the Probe gate, and record every request made to it.
 
     python3 .harness/bin/live.py check [--project .]    # start it, wait until it answers, stop it
+    python3 .harness/bin/live.py keep [--project .]     # start it for you to use, then keep its data as `seed`
 
 Ten reviewers reading code do not see what one person using the product sees.
 The Probe gate uses the running application from outside. This is the part of
@@ -16,12 +17,22 @@ How it is started is written in `.harness/project.yaml`, by a person:
       command: "uv run uvicorn app.main:app --port {port}"
       ready: "/healthz"
       setup: "uv run python -m app.migrate"
+      seed: ".harness/probe-data"
       env:
         DATABASE_PATH: "{data}/app.db"
 
 `{port}` is the port it has to listen on and `{data}` a directory that is
-empty at the start and deleted at the end. `setup` is optional and runs first,
-with the same environment. `gantry inspect --write` proposes the block with
+deleted at the end. `setup` is optional and runs first, with the same
+environment.
+
+`seed` is optional: a directory of the project whose files are copied into
+`{data}` before anything runs. It holds data that an earlier version of the
+application wrote, so the gate can see what a change does to records that
+were already there, which an empty start never shows. `live.py keep` fills
+it: it starts the application, waits while you create some records, and keeps
+what the application stored. Say what is in it in `NOTES.md` inside that
+directory (the links, names or ids a user would need to find the records);
+the gate is given that text, and the file is not copied. `gantry inspect --write` proposes the block with
 `confirmed: false`; nothing is run until a person reads the commands and sets
 it to `true`.
 
@@ -53,6 +64,7 @@ from pathlib import Path
 
 PROJECT_FILE = ".harness/project.yaml"
 HOST = "127.0.0.1"
+NOTES = "NOTES.md"        # in the seed directory: what its records are, for the gate; not data
 READY_SECONDS = 60
 SETUP_SECONDS = 180
 MAX_BODY = 4000          # characters of a request or an answer kept in the record
@@ -101,6 +113,21 @@ def confirmed(root: Path) -> bool:
     """A person read the commands and said they may be run."""
     found = settings(root)
     return bool(found) and str(found.get("confirmed", "")).lower() == "true"
+
+
+def seed_of(root: Path, found: dict | None = None) -> Path | None:
+    """The directory the application's data starts from, or None when the block names none."""
+    found = settings(root) if found is None else found
+    name = (found or {}).get("seed")
+    return (root / name) if name else None
+
+
+def seed_notes(root: Path) -> str:
+    seed = seed_of(root)
+    try:
+        return (seed / NOTES).read_text(encoding="utf-8").strip() if seed else ""
+    except OSError:
+        return ""
 
 
 def free_port() -> int:
@@ -185,12 +212,21 @@ class Running:
     def requests(self) -> int:
         return self.recorder.count
 
-    def close(self) -> None:
+    def close(self, keep: Path | None = None) -> None:
+        """Stop everything and delete the data; with `keep`, copy the data there first, once the application has let go of it."""
         with contextlib.suppress(Exception):
             self.recorder.shutdown()
             self.recorder.server_close()
         stop(self.process)
-        shutil.rmtree(self.data, ignore_errors=True)
+        try:
+            if keep:
+                notes = (keep / NOTES).read_bytes() if (keep / NOTES).is_file() else None
+                shutil.rmtree(keep, ignore_errors=True)
+                shutil.copytree(self.data, keep)
+                if notes is not None:
+                    (keep / NOTES).write_bytes(notes)
+        finally:
+            shutil.rmtree(self.data, ignore_errors=True)
 
 
 def tail(path: Path, lines: int = 12) -> str:
@@ -211,8 +247,9 @@ def answers(port: int, path: str) -> bool:
         return False
 
 
-def start(root: Path, folder: Path) -> Running:
-    """Start the application as `.harness/project.yaml` says and wait until it answers. Raises LiveError with the reason."""
+def start(root: Path, folder: Path, seeded: bool = True) -> Running:
+    """Start the application as `.harness/project.yaml` says and wait until it answers. Raises LiveError with the reason.
+    Its data starts as a copy of the `seed` directory when the block names one, unless `seeded` is false."""
     found = settings(root)
     if not found:
         raise LiveError(f"{PROJECT_FILE} has no `run:` block with a command")
@@ -225,6 +262,17 @@ def start(root: Path, folder: Path) -> Running:
     log, record = folder / "probe-app.log", folder / "probe-requests.jsonl"
     record.write_text("", encoding="utf-8")
     try:
+        seed = seed_of(root, found)
+        if seed and seeded:
+            if not seed.resolve().is_relative_to(root.resolve()):
+                raise LiveError(f"`seed` in the `run:` block names {found['seed']}, which is outside the project")
+            if not seed.is_dir():
+                raise LiveError(f"`seed` in the `run:` block names {found['seed']}, which is not a directory; "
+                                "`python3 .harness/bin/live.py keep` creates it, or remove the line")
+            try:
+                shutil.copytree(seed, data, dirs_exist_ok=True, ignore=shutil.ignore_patterns(NOTES))
+            except OSError as error:
+                raise LiveError(f"the data in {found['seed']} could not be copied: {error}") from None
         with log.open("w", encoding="utf-8") as out:
             if found.get("setup"):
                 try:
@@ -256,13 +304,56 @@ def start(root: Path, folder: Path) -> Running:
     return Running(process, recorder, data, log, port)
 
 
+def keep_data(root: Path, fresh: bool) -> int:
+    """A person uses the application, and what it stored becomes the data the gate starts from."""
+    seed = seed_of(root)
+    if not seed:
+        print(f'LIVE: FAIL\n  the `run:` block of {PROJECT_FILE} has no `seed`; add a line such as `  seed: ".harness/probe-data"` first')
+        return 1
+    if not sys.stdin.isatty():
+        print("LIVE: FAIL\n  `keep` waits for a person at a terminal; the data the gate starts from is theirs to make")
+        return 1
+    with tempfile.TemporaryDirectory(prefix="gantry-live-keep-") as folder:
+        try:
+            running = start(root, Path(folder), seeded=not fresh and seed.is_dir())
+        except LiveError as error:
+            print(f"LIVE: FAIL\n  {error}")
+            return 1
+        kept = None
+        try:
+            print(f"The application is running at http://{HOST}:{running.port}\n"
+                  "Create the records a later change must not break, then press Enter here. Ctrl+C keeps nothing.")
+            input()
+            kept = seed
+        except (KeyboardInterrupt, EOFError):
+            print("\nnothing was kept")
+        finally:
+            running.close(kept)
+    if not kept:
+        return 1
+    name = seed.relative_to(root).as_posix()
+    print(f"LIVE: KEPT\n  the data is in {name}; the gate starts from a copy of it\n"
+          f"  next: say in {name}/{NOTES} what is in it (the links, names or ids that find each record), and commit both")
+    files = [path.relative_to(root).as_posix() for path in seed.rglob("*") if path.is_file()]
+    with contextlib.suppress(OSError):
+        ignored = subprocess.run(["git", "check-ignore", "--", *files], cwd=root, capture_output=True, text=True).stdout.split("\n") if files else []
+        if any(ignored):
+            print(f"  git ignores {', '.join(filter(None, ignored))}: add with `git add -f`, or the next person starts without it")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="live.py", description="Start the project's application as the Probe gate would.")
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="Start it, wait until it answers, make one request through the recorder, stop it")
     check.add_argument("--project", default=".")
+    keep = sub.add_parser("keep", help="Start it for a person to use, then keep what it stored as the `seed` the gate starts from")
+    keep.add_argument("--project", default=".")
+    keep.add_argument("--fresh", action="store_true", help="start from nothing instead of from the data kept before")
     args = parser.parse_args(argv)
     root = Path(args.project).resolve()
+    if args.command == "keep":
+        return keep_data(root, args.fresh)
     with tempfile.TemporaryDirectory(prefix="gantry-live-check-") as folder:
         try:
             running = start(root, Path(folder))

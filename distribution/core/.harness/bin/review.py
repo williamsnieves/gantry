@@ -168,6 +168,14 @@ came back and what should have. What breaks an acceptance criterion or loses or 
 does not decide is a risk, and so is a defect that the same requests would show without this change.
 """
 
+EARLIER = """Its data starts as a copy of `%(seed)s`, which an earlier version of the application wrote, so those records were there
+before this change. Read them back first: what the change does to records that already existed is the first thing to check, and a
+record that reads differently, or no longer reads, without the specification saying so is a finding.
+"""
+EARLIER_EDITED = """Its data starts as a copy of `%(seed)s`, and this change edits that directory, so it does not show what existed before
+the change. Say so in the report, and do not count those records as evidence about earlier data.
+"""
+
 REVIEWER_RISKS = """The gates recorded these risks, and a person has to accept each one:
 %s
 Often several are one risk in other words. Group those in `same_risk`, a list in your JSON block with one string per group, such as
@@ -223,6 +231,13 @@ def prompt_for(root: Path, runtime: str, agent: str, plan: dict, tree: str, earl
                      "keep what still holds without proving it again. Your report has to stand on its own.\n")
     if agent == route.PROBE and url:
         parts.append(PROBE % {"url": url})
+        seed = live.seed_of(root)
+        if seed and seed.is_dir() and seed.resolve().is_relative_to(root.resolve()):
+            name = seed.relative_to(root).as_posix()
+            edited = (route.git(root, "diff", "--name-only", base, tree, "--", name) or "").strip()
+            parts.append((EARLIER_EDITED if edited else EARLIER) % {"seed": name})
+            if live.seed_notes(root) and not edited:
+                parts.append(block("what-the-data-holds", live.seed_notes(root)))
     survivors = (mutate.load_result(root) or {}) if agent == "qa" and mutate.enabled(root) else {}
     if survivors.get("change") == identity and survivors.get("survived"):
         parts.append(block("mutants-the-tests-did-not-notice", "\n".join(mutate.describe(m) for m in survivors["survived"])))
