@@ -243,7 +243,20 @@ with tempfile.TemporaryDirectory() as tmp:
     out = run("decide.py", "propose", cwd=project)
     assert "DECIDE: 6 CANDIDATE(S)" in out and "[risk] The list of groups has no limit and grows with use" in out, out
     assert "from accepted at a review, reported by validator" in out, out
-    # The specification is not committed yet: what it decides is recorded once it is.
+    # A specification that names an entry may have replaced it: the person is asked, and the table is not touched.
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "change")
+    run("decide.py", "add", "--kind", "decision", "--path", "api/", "--what", "Every amount is stored as cents of the currency",
+        "--expires", "until 2099-01-01", cwd=project)
+    assert "names D-1" not in run("decide.py", "propose", cwd=project)
+    (project / "docs/specs/group-currency.md").write_text(SPEC.replace("Every amount is shown in euros.", "Every amount is shown in euros (D-1, D-9)."))
+    out = run("decide.py", "propose", cwd=project)  # the problem is not what an approval covers, so it still stands
+    assert "DECIDE: docs/specs/group-currency.md names D-1 [decision]: Every amount is stored as cents of the currency" in out, out
+    assert "decide.py add --replaces D-1" in out and "decide.py remove D-1" in out and "D-9" not in out, out
+    assert [e["id"] for e in decide.entries(project)] == ["D-1"]
+    assert "ask for what applies with `.harness/bin/decide.py about <path>`" in (project / "docs/decisions.md").read_text()
+    run("decide.py", "remove", "D-1", cwd=project)
+    # The specification was edited and is not committed as it is: what it decides is recorded once it is.
     out = run("decide.py", "add", "--kind", "left-out", "--path", "api/", "--what", "Thousands separators are not written",
               "--from", "docs/specs/group-currency.md#Out of scope", "--expires", "until 2099-01-01", cwd=project, expect=2)
     assert "is not committed as it is now" in out, out
