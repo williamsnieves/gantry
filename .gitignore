@@ -39,3 +39,6 @@ credentials.json
 # Evaluation run output
 evals/results/
 evals/.cache/
+
+# Archify receipts: they hold absolute paths of the machine that built the page
+docs/diagrams/*.delivery.json

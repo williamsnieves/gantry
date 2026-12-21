@@ -1,0 +1,394 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Gantry: the parts around the agent that builds software",
+  "locale": "en",
+  "output": "docs/diagrams/gantry-parts.html",
+  "quality_profile": "showcase",
+  "repository": {
+   "url": "https://github.com/williamsnieves/gantry.git",
+   "revision": "52ac8caee91ac2d53ace509958af72209b0b05f8"
+  }
+ },
+ "components": [
+  {
+   "id": "installer",
+   "type": "cloud",
+   "label": "gantry (CLI)",
+   "sublabel": "install, upgrade, doctor",
+   "pos": [
+    40,
+    90
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "gantry/cli.py",
+     "line": 594,
+     "end_line": 620
+    },
+    {
+     "path": "gantry/cli.py",
+     "line": 947,
+     "end_line": 970
+    }
+   ]
+  },
+  {
+   "id": "person",
+   "type": "external",
+   "label": "Person",
+   "sublabel": "asks, approves, accepts",
+   "icon": "person",
+   "pos": [
+    40,
+    260
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/hook.py",
+     "line": 222,
+     "end_line": 240,
+     "label": "what the person is asked"
+    }
+   ]
+  },
+  {
+   "id": "builder",
+   "type": "frontend",
+   "label": "Agent session",
+   "sublabel": "skills harness-start/run/ship",
+   "pos": [
+    300,
+    260
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/shared/skills/.agents/skills/harness-start/SKILL.md",
+     "line": 8,
+     "end_line": 34
+    },
+    {
+     "path": "distribution/shared/skills/.agents/skills/harness-run/SKILL.md",
+     "line": 22,
+     "end_line": 41
+    }
+   ]
+  },
+  {
+   "id": "hook",
+   "type": "security",
+   "label": "hook.py",
+   "sublabel": "denies edits to the harness",
+   "pos": [
+    300,
+    430
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/hook.py",
+     "line": 252,
+     "end_line": 300
+    }
+   ]
+  },
+  {
+   "id": "review",
+   "type": "backend",
+   "label": "review.py",
+   "sublabel": "runs the review",
+   "pos": [
+    560,
+    260
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/review.py",
+     "line": 665,
+     "end_line": 690
+    },
+    {
+     "path": "distribution/core/.harness/bin/review.py",
+     "line": 341,
+     "end_line": 360,
+     "label": "launches a gate"
+    }
+   ]
+  },
+  {
+   "id": "gates",
+   "type": "backend",
+   "label": "Gates",
+   "sublabel": "12 reviewers, read-only",
+   "pos": [
+    560,
+    90
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/core/.harness/agents/reviewer/AGENT.md",
+     "line": 1,
+     "end_line": 30
+    },
+    {
+     "path": "distribution/runtimes/claude/.claude/agents/reviewer.md",
+     "line": 1,
+     "end_line": 40
+    }
+   ]
+  },
+  {
+   "id": "checks",
+   "type": "backend",
+   "label": "check.py",
+   "sublabel": "lint, types, tests, build",
+   "pos": [
+    560,
+    430
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/check.py",
+     "line": 147,
+     "end_line": 186
+    }
+   ]
+  },
+  {
+   "id": "router",
+   "type": "backend",
+   "label": "route.py",
+   "sublabel": "plan, stages, final gate",
+   "pos": [
+    820,
+    260
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 653,
+     "end_line": 700,
+     "label": "plan"
+    },
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 1078,
+     "end_line": 1110,
+     "label": "stages"
+    },
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 1320,
+     "end_line": 1350,
+     "label": "final gate"
+    }
+   ]
+  },
+  {
+   "id": "memory",
+   "type": "database",
+   "label": "the project's docs/",
+   "sublabel": "decisions, learned, releases",
+   "pos": [
+    820,
+    90
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/decide.py",
+     "line": 157,
+     "end_line": 172
+    },
+    {
+     "path": "distribution/core/.harness/bin/release.py",
+     "line": 163,
+     "end_line": 190
+    }
+   ]
+  },
+  {
+   "id": "state",
+   "type": "database",
+   "label": ".harness/runtime/",
+   "sublabel": "plan, results, history",
+   "pos": [
+    820,
+    430
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 899,
+     "end_line": 902
+    },
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 1058,
+     "end_line": 1075
+    }
+   ]
+  },
+  {
+   "id": "pack",
+   "type": "backend",
+   "label": "pack.py",
+   "sublabel": "software gates and rules",
+   "pos": [
+    1080,
+    260
+   ],
+   "size": [
+    150,
+    64
+   ],
+   "sources": [
+    {
+     "path": "distribution/core/.harness/pack/pack.py",
+     "line": 25,
+     "end_line": 39
+    },
+    {
+     "path": "distribution/core/.harness/pack/pack.py",
+     "line": 369,
+     "end_line": 390
+    }
+   ]
+  }
+ ],
+ "connections": [
+  {
+   "id": "person-installs",
+   "from": "person",
+   "to": "installer",
+   "label": "installs",
+   "variant": "dashed"
+  },
+  {
+   "id": "person-asks",
+   "from": "person",
+   "to": "builder",
+   "label": "request",
+   "variant": "emphasis"
+  },
+  {
+   "id": "builder-guarded",
+   "from": "builder",
+   "to": "hook",
+   "label": "every tool call",
+   "variant": "security"
+  },
+  {
+   "id": "builder-runs-review",
+   "from": "builder",
+   "to": "review",
+   "label": "review.py run",
+   "variant": "emphasis"
+  },
+  {
+   "id": "review-runs-checks",
+   "from": "review",
+   "to": "checks",
+   "label": "runs"
+  },
+  {
+   "id": "review-launches-gates",
+   "from": "review",
+   "to": "gates",
+   "label": "claude -p"
+  },
+  {
+   "id": "review-asks-router",
+   "from": "review",
+   "to": "router",
+   "label": "plan and gates",
+   "variant": "emphasis"
+  },
+  {
+   "id": "router-loads-pack",
+   "from": "router",
+   "to": "pack",
+   "label": "loads rules"
+  },
+  {
+   "id": "router-reads-memory",
+   "from": "router",
+   "to": "memory",
+   "label": "reads what applies"
+  },
+  {
+   "id": "router-writes-state",
+   "from": "router",
+   "to": "state",
+   "label": "writes"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "emerald",
+   "title": "What a program decides",
+   "items": [
+    "Which gates a change needs, by its risk and not its size",
+    "The order they run in and when to stop",
+    "Whether the change is ready: nothing is averaged"
+   ]
+  },
+  {
+   "dot": "amber",
+   "title": "What a person decides",
+   "items": [
+    "Approving the specification of a change that is hard to undo",
+    "Accepting a risk a gate saw and the spec leaves out",
+    "Adding a learned rule or a decision"
+   ]
+  },
+  {
+   "dot": "slate",
+   "title": "Not drawn",
+   "items": [
+    "spec.py, scan.py, mutate.py, refactor.py and live.py",
+    "The adapters for Codex, Cursor, OpenCode and Oh My Pi",
+    "The 110 method skills the gates read"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,440 @@
+{
+ "schema_version": 2,
+ "diagram_type": "workflow",
+ "meta": {
+  "title": "Gantry: the path of a change, from the request to the pull request",
+  "locale": "en",
+  "output": "docs/diagrams/gantry-change-path.html",
+  "quality_profile": "showcase",
+  "repository": {
+   "url": "https://github.com/williamsnieves/gantry.git",
+   "revision": "52ac8caee91ac2d53ace509958af72209b0b05f8"
+  }
+ },
+ "lanes": [
+  {
+   "id": "person",
+   "label": "Person"
+  },
+  {
+   "id": "builder",
+   "label": "Builder agent"
+  },
+  {
+   "id": "gates",
+   "label": "Gates (reviewers)"
+  },
+  {
+   "id": "harness",
+   "label": "Gantry's programs"
+  }
+ ],
+ "phases": [
+  {
+   "id": "before",
+   "label": "Before building",
+   "fromCol": 0,
+   "toCol": 1
+  },
+  {
+   "id": "build",
+   "label": "Build",
+   "fromCol": 2,
+   "toCol": 2,
+   "variant": "emphasis"
+  },
+  {
+   "id": "review",
+   "label": "Review",
+   "fromCol": 3,
+   "toCol": 4
+  },
+  {
+   "id": "deliver",
+   "label": "Deliver",
+   "fromCol": 5,
+   "toCol": 5,
+   "variant": "dashed"
+  }
+ ],
+ "mainPath": [
+  "request",
+  "lane",
+  "spec",
+  "approve",
+  "build",
+  "checks",
+  "plan",
+  "specialists",
+  "integrate",
+  "ready",
+  "accept",
+  "pr",
+  "ship"
+ ],
+ "nodes": [
+  {
+   "id": "request",
+   "lane": "person",
+   "col": 0,
+   "type": "external",
+   "label": "Request",
+   "sublabel": "what is wanted",
+   "icon": "person",
+   "sources": [
+    {
+     "path": "distribution/shared/skills/.agents/skills/harness-start/SKILL.md",
+     "line": 12,
+     "end_line": 17
+    }
+   ]
+  },
+  {
+   "id": "lane",
+   "lane": "harness",
+   "col": 0,
+   "type": "backend",
+   "label": "route.py lane",
+   "sublabel": "how much to settle first",
+   "tag": "DIRECT · SPEC · DESIGN",
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 547,
+     "end_line": 570
+    }
+   ]
+  },
+  {
+   "id": "spec",
+   "lane": "builder",
+   "col": 1,
+   "type": "frontend",
+   "label": "Specification",
+   "sublabel": "criteria and slices",
+   "sources": [
+    {
+     "path": "distribution/shared/skills/.agents/skills/harness-start/SKILL.md",
+     "line": 36,
+     "end_line": 70
+    },
+    {
+     "path": "distribution/core/.harness/bin/spec.py",
+     "line": 62,
+     "end_line": 80,
+     "label": "spec.py check"
+    }
+   ],
+   "tag": "not in DIRECT"
+  },
+  {
+   "id": "approve",
+   "lane": "person",
+   "col": 1,
+   "type": "security",
+   "label": "Approves the design",
+   "sublabel": "DESIGN only",
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/spec.py",
+     "line": 99,
+     "end_line": 120
+    },
+    {
+     "path": "distribution/core/.harness/bin/hook.py",
+     "line": 222,
+     "end_line": 228,
+     "label": "the hook asks"
+    }
+   ]
+  },
+  {
+   "id": "build",
+   "lane": "builder",
+   "col": 2,
+   "type": "frontend",
+   "label": "Builds",
+   "sublabel": "failing test, then code",
+   "sources": [
+    {
+     "path": "distribution/shared/skills/.agents/skills/harness-start/SKILL.md",
+     "line": 72,
+     "end_line": 84
+    }
+   ]
+  },
+  {
+   "id": "checks",
+   "lane": "harness",
+   "col": 2,
+   "type": "backend",
+   "label": "check.py",
+   "sublabel": "lint, types, tests, build",
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/check.py",
+     "line": 147,
+     "end_line": 186
+    }
+   ]
+  },
+  {
+   "id": "plan",
+   "lane": "harness",
+   "col": 3,
+   "type": "backend",
+   "label": "route.py plan",
+   "sublabel": "which gates are needed",
+   "tag": "by risk",
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 653,
+     "end_line": 700
+    },
+    {
+     "path": "distribution/core/.harness/pack/pack.py",
+     "line": 369,
+     "end_line": 390,
+     "label": "rules"
+    }
+   ]
+  },
+  {
+   "id": "specialists",
+   "lane": "gates",
+   "col": 3,
+   "type": "backend",
+   "label": "Validator and specialists",
+   "sublabel": "one process each",
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 1078,
+     "end_line": 1110,
+     "label": "stages"
+    },
+    {
+     "path": "distribution/core/.harness/bin/review.py",
+     "line": 341,
+     "end_line": 360
+    }
+   ]
+  },
+  {
+   "id": "fix",
+   "lane": "builder",
+   "col": 4,
+   "type": "messagebus",
+   "label": "Fixes",
+   "sublabel": "what the reports ask for",
+   "sources": [
+    {
+     "path": "distribution/shared/skills/.agents/skills/harness-run/SKILL.md",
+     "line": 31,
+     "end_line": 33
+    }
+   ]
+  },
+  {
+   "id": "integrate",
+   "lane": "gates",
+   "col": 4,
+   "type": "backend",
+   "label": "Detail Analyst and Reviewer",
+   "sublabel": "read every report",
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/review.py",
+     "line": 198,
+     "end_line": 250
+    }
+   ]
+  },
+  {
+   "id": "ready",
+   "lane": "harness",
+   "col": 4,
+   "type": "security",
+   "label": "route.py ready",
+   "sublabel": "final gate",
+   "tag": "nothing is averaged",
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 1320,
+     "end_line": 1350
+    }
+   ]
+  },
+  {
+   "id": "accept",
+   "lane": "person",
+   "col": 5,
+   "type": "security",
+   "label": "Reads the conditions",
+   "sublabel": "accepts risks or asks for a fix",
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/route.py",
+     "line": 1179,
+     "end_line": 1195
+    }
+   ]
+  },
+  {
+   "id": "pr",
+   "lane": "builder",
+   "col": 5,
+   "type": "backend",
+   "label": "Pull request",
+   "sublabel": "with the conditions",
+   "sources": [
+    {
+     "path": "distribution/shared/skills/.agents/skills/harness-run/SKILL.md",
+     "line": 41,
+     "end_line": 41
+    }
+   ]
+  },
+  {
+   "id": "ship",
+   "lane": "harness",
+   "col": 5,
+   "type": "database",
+   "label": "release.py record",
+   "sublabel": "docs/releases.md",
+   "sources": [
+    {
+     "path": "distribution/core/.harness/bin/release.py",
+     "line": 163,
+     "end_line": 190
+    }
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "id": "request-lane",
+   "from": "request",
+   "to": "lane"
+  },
+  {
+   "id": "lane-spec",
+   "from": "lane",
+   "to": "spec",
+   "label": "SPEC or DESIGN",
+   "variant": "emphasis"
+  },
+  {
+   "id": "spec-approve",
+   "from": "spec",
+   "to": "approve",
+   "label": "DESIGN",
+   "variant": "security"
+  },
+  {
+   "id": "approve-build",
+   "from": "approve",
+   "to": "build",
+   "label": "approved",
+   "variant": "emphasis"
+  },
+  {
+   "id": "build-checks",
+   "from": "build",
+   "to": "checks",
+   "label": "each slice"
+  },
+  {
+   "id": "checks-plan",
+   "from": "checks",
+   "to": "plan",
+   "label": "all pass",
+   "variant": "emphasis"
+  },
+  {
+   "id": "plan-specialists",
+   "from": "plan",
+   "to": "specialists",
+   "label": "launches"
+  },
+  {
+   "id": "specialists-fix",
+   "from": "specialists",
+   "to": "fix",
+   "label": "ask for changes",
+   "variant": "security",
+   "role": "error"
+  },
+  {
+   "id": "fix-build",
+   "from": "fix",
+   "to": "build",
+   "label": "another round",
+   "variant": "dashed",
+   "role": "return"
+  },
+  {
+   "id": "specialists-integrate",
+   "from": "specialists",
+   "to": "integrate",
+   "label": "pass",
+   "variant": "emphasis"
+  },
+  {
+   "id": "integrate-ready",
+   "from": "integrate",
+   "to": "ready"
+  },
+  {
+   "id": "pr-ship",
+   "from": "pr",
+   "to": "ship",
+   "label": "after merging"
+  },
+  {
+   "id": "ready-accept",
+   "from": "ready",
+   "to": "accept",
+   "label": "conditions and risks",
+   "variant": "security"
+  },
+  {
+   "id": "accept-pr",
+   "from": "accept",
+   "to": "pr",
+   "label": "agreed",
+   "variant": "emphasis"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "cyan",
+   "title": "The lane follows the risk",
+   "items": [
+    "DIRECT: build, then review",
+    "SPEC: criteria and slices before building",
+    "DESIGN: a person approves the design before any code"
+   ]
+  },
+  {
+   "dot": "rose",
+   "title": "When it stops",
+   "items": [
+    "A failing check: no gate is launched",
+    "A gate that asks for changes: later stages do not run",
+    "After two rounds without agreement, the person decides"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "What stays written",
+   "items": [
+    "Every report and result, in the change's history",
+    "What happened on release, in docs/releases.md",
+    "Learned rules and decisions, for the next change"
+   ]
+  }
+ ]
+}

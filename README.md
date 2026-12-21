@@ -597,6 +597,8 @@ gantry uninstall   remove runtimes; --purge-shared removes everything
 
 ## Architecture
 
+Two diagrams show how the parts call each other and the path of a change from the request to the pull request: [docs/diagrams](docs/diagrams/README.md).
+
 ```text
                             Gantry
                               │
